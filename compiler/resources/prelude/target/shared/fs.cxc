@@ -111,6 +111,7 @@ def FileSystem:
     slurp(path: String!)                   :- ReadFile(path: path)
     open_read(path: String!)               :- ReadFile(path: path)
     open_write(path: String!)              :- WriteFile(path: path)
+    open_append(path: String!)             :- AppendFile(path: path)
     spit(path: String!, content: String!)  :- WriteFile(path: path, preload: content)
 
     -> running
@@ -162,5 +163,30 @@ def WriteFile(path: String!, preload: String! = ""):
     finishing <: finish:
         |:  (self.rc ?? -1) < 0 -> end
             :> failed(err: IOError(reason: "write failed", path: self.path, err_code: 0))
+        |?: -> end
+            :> closed(bytes: self.rc ?? 0)
+
+# hickey-cycle-313 Phase 2 — AppendFile. Same shape as WriteFile but
+# flushes via append (preserves existing file contents). Replaces the
+# blocking append_text method.
+def AppendFile(path: String!):
+    buffer: String! = ""
+    rc:     Int     = 0
+
+    -> opening
+        self :> start
+
+    opening <: start -> opened
+
+    opened <: write(data: String!) -> opened
+        buffer => self.buffer + data
+
+    opened <: close -> finishing
+        rc => native_fs_append_text(self.path, self.buffer)
+        self :> finish
+
+    finishing <: finish:
+        |:  (self.rc ?? -1) < 0 -> end
+            :> failed(err: IOError(reason: "append failed", path: self.path, err_code: 0))
         |?: -> end
             :> closed(bytes: self.rc ?? 0)
