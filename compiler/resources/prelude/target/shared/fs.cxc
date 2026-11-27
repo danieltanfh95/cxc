@@ -15,11 +15,19 @@ def FileSystem:
     #   - Callers that want the old -1 semantics opt in explicitly
     #     via `or IOError(let r): -1` recovery per spec §3.5.4.
 
+    # DEPRECATED 2026-11-27 (hickey-cycle-313) — blocking cap methods
+    # inherited from the pre-File-atom surface. Migrate to
+    # `fs.slurp(path)` / `fs.open_read(path)` for reads and
+    # `fs.spit(path, content)` / `fs.open_write(path) + :> write + :> close`
+    # for writes. Removed next cycle. See
+    # docs/decisions/hickey-cycle-313-fs-open-file-atom-plan.md.
     read_text(path: String) :- String!
         let r: String = native_fs_read_text(path)
         ||: r == nil : raise IOError(reason: "read_text failed", path: path, err_code: 0)
         ||: else     : r
 
+    # DEPRECATED 2026-11-27 (hickey-cycle-313). Migrate to
+    # `fs.slurp(path)` + split in the subscriber.
     # 2026-10-04. Interim surface until List-of-T from native lands,
     # mirrors native_fs_list_dir and String.split. Returns the file
     # content transformed through .split("\n"), which is a no-op on
@@ -30,18 +38,26 @@ def FileSystem:
         ||: r == nil : raise IOError(reason: "read_lines failed", path: path, err_code: 0)
         ||: else     : r.split("\n")
 
+    # DEPRECATED 2026-11-27 (hickey-cycle-313). A Bytes-returning File
+    # variant is on the follow-up cycle.
     read_bytes(path: String) :- native_fs_read_bytes(path)
 
+    # DEPRECATED 2026-11-27 (hickey-cycle-313). Migrate to
+    # `fs.spit(path, content)` or `fs.open_write(path) + :> write + :> close`.
     write_text(path: String, content: String) :- Int
         let n: Int = native_fs_write_text(path, content)
         ||: n < 0 : raise IOError(reason: "write_text failed", path: path, err_code: 0)
         ||: else  : n
 
+    # DEPRECATED 2026-11-27 (hickey-cycle-313).
     write_bytes(path: String, data: Bytes) :- Int
         let n: Int = native_fs_write_bytes(path, data)
         ||: n < 0 : raise IOError(reason: "write_bytes failed", path: path, err_code: 0)
         ||: else  : n
 
+    # DEPRECATED 2026-11-27 (hickey-cycle-313). Migrate to an append-mode
+    # File variant (on the follow-up cycle) or compose with slurp + spit
+    # for small files.
     append_text(path: String, content: String) :- Int
         let n: Int = native_fs_append_text(path, content)
         ||: n < 0 : raise IOError(reason: "append_text failed", path: path, err_code: 0)
@@ -86,6 +102,65 @@ def FileSystem:
 
     list_dir(path: String) :- native_fs_list_dir(path)
 
+    # hickey-cycle-313 — async File I/O. ReadFile slurps + emits once,
+    # WriteFile accepts write(data) chunks then flushes on close. slurp
+    # and spit are convenience factories over the same two atoms.
+    # Initial impl buffers full read via native_fs_read_text; incremental
+    # streaming via NSInputStream/dispatch_io is a follow-up native-only
+    # change. The blocking methods above stay for one cycle then retire.
+    slurp(path: String!)                   :- ReadFile(path: path)
+    open_read(path: String!)               :- ReadFile(path: path)
+    open_write(path: String!)              :- WriteFile(path: path)
+    spit(path: String!, content: String!)  :- WriteFile(path: path, preload: content)
+
     -> running
 
     -> end
+
+# hickey-cycle-313 — ReadFile. Opens, slurps content, emits read_done +
+# closed, terminates. Failure path emits failed(err: IOError).
+def ReadFile(path: String!):
+    content: String = nil
+
+    -> opening
+        self :> start
+
+    opening <: start -> finishing
+        content => native_fs_read_text(self.path)
+        self :> finish
+
+    finishing <: finish:
+        |:  self.content == nil -> end
+            :> failed(err: IOError(reason: "read failed", path: self.path, err_code: 0))
+        |?: -> end
+            :> read_done(content: self.content)
+            :> closed(bytes: self.content.length())
+
+# hickey-cycle-313 — WriteFile. Accepts write(data: String!) chunks into
+# a buffer, flushes on close, emits closed(bytes:) with the byte count.
+# preload fills the buffer at construction for spit's one-shot shape.
+def WriteFile(path: String!, preload: String! = ""):
+    buffer: String! = ""
+    rc:     Int     = 0
+
+    -> opening
+        self :> start
+
+    opening <: start:
+        |:  self.preload.length() > 0 -> opened
+            buffer => self.preload
+            self :> close
+        |?: -> opened
+
+    opened <: write(data: String!) -> opened
+        buffer => self.buffer + data
+
+    opened <: close -> finishing
+        rc => native_fs_write_text(self.path, self.buffer)
+        self :> finish
+
+    finishing <: finish:
+        |:  (self.rc ?? -1) < 0 -> end
+            :> failed(err: IOError(reason: "write failed", path: self.path, err_code: 0))
+        |?: -> end
+            :> closed(bytes: self.rc ?? 0)

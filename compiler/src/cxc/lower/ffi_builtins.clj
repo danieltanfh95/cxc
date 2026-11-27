@@ -327,10 +327,16 @@
                       " encoding:NSUTF8StringEncoding error:nil] : nil)"))}
    "native_fs_write_text"
    ;; 2d (2026-09-02) — write a String to a UTF-8 file, atomically.
-   ;; Returns Int status: 0 on success, -1 on failure (path unwritable,
-   ;; disk full, permission denied). Foundation call:
-   ;; `-writeToFile:atomically:encoding:error:` with nil error out-
-   ;; param. Callers can raise IOError on -1.
+   ;; Returns Int: byte count on success (UTF-8 byte length of content),
+   ;; -1 on failure (path unwritable, disk full, permission denied).
+   ;; Foundation call: `-writeToFile:atomically:encoding:error:` with
+   ;; nil error out-param. Callers can raise IOError on -1.
+   ;;
+   ;; 2026-11-27 — byte-count-on-success landing. Before this cycle the
+   ;; shim returned 0 on success, which silently misled every caller
+   ;; that bound the return to count bytes (ars, benchmarks, Rosetta
+   ;; file-io). Now returns `[content lengthOfBytesUsingEncoding:
+   ;; NSUTF8StringEncoding]` on write success.
    {:return-kw :int
     :arity     2
     :emit-c    (fn [args]
@@ -339,7 +345,7 @@
                    (str "((" content " && " path " && "
                         "[" content " writeToFile:" path
                         " atomically:YES encoding:NSUTF8StringEncoding error:nil]) "
-                        "? 0 : -1)")))}
+                        "? (NSInteger)[" content " lengthOfBytesUsingEncoding:NSUTF8StringEncoding] : -1)")))}
    "native_subprocess_run_full"
    ;; 2026-09-03 — richer subprocess: NSTask + separate stdout/stderr
    ;; NSPipes + real exit code. Returns a JSON envelope String shaped
@@ -789,11 +795,15 @@
                       "__r; })"))}
    "native_fs_append_text"
    ;; 2026-09-03 — append (or create+write) UTF-8 text to a file.
-   ;; libc `fopen(path, \"a\") + fputs + fclose`. Returns 0 on
-   ;; success, -1 on failure (open error, disk full, nil arg).
-   ;; Common pattern: log-line writer paired with Time.now for
-   ;; timestamped entries; safe under concurrent appenders on POSIX
-   ;; (append writes < PIPE_BUF are atomic per fs behavior).
+   ;; libc `fopen(path, \"a\") + fputs + fclose`. Returns byte count
+   ;; appended on success (UTF-8 byte length of content), -1 on
+   ;; failure (open error, disk full, nil arg). Common pattern:
+   ;; log-line writer paired with Time.now for timestamped entries;
+   ;; safe under concurrent appenders on POSIX (append writes <
+   ;; PIPE_BUF are atomic per fs behavior).
+   ;;
+   ;; 2026-11-27 — byte-count-on-success landing, matching the
+   ;; shift on native_fs_write_text and native_fs_write_bytes.
    {:return-kw :int
     :arity     2
     :emit-c    (fn [args]
@@ -803,7 +813,8 @@
                       "if (__p && __c) { "
                       "FILE *__f = fopen([__p UTF8String], \"a\"); "
                       "if (__f) { "
-                      "if (fputs([__c UTF8String], __f) >= 0) __r = 0; "
+                      "const char *__cs = [__c UTF8String]; "
+                      "if (fputs(__cs, __f) >= 0) __r = (int64_t)strlen(__cs); "
                       "fclose(__f); } } "
                       "__r; })"))}
    "native_time_now_iso"
@@ -921,7 +932,11 @@
    "native_fs_write_bytes"
    ;; 2026-09-03 — write raw bytes to a file. NSData writeToFile
    ;; atomically:YES so partial writes on crash don't leave a
-   ;; truncated file. Returns 0/-1. Nil either arg → -1.
+   ;; truncated file. Returns byte count on success, -1 on failure.
+   ;; Nil either arg → -1.
+   ;;
+   ;; 2026-11-27 — byte-count-on-success landing, matching
+   ;; native_fs_write_text's shift from rc to actual length.
    {:return-kw :int
     :arity     2
     :emit-c    (fn [args]
@@ -929,7 +944,7 @@
                       "NSMutableData *__b = " (second args) "; "
                       "int64_t __r = -1; "
                       "if (__p && __b) { "
-                      "if ([(NSData *)__b writeToFile:__p atomically:YES]) __r = 0; } "
+                      "if ([(NSData *)__b writeToFile:__p atomically:YES]) __r = (int64_t)[__b length]; } "
                       "__r; })"))}
    "native_fs_tmp_path"
    ;; 2026-09-03 — build a unique-per-call scratch path under the OS

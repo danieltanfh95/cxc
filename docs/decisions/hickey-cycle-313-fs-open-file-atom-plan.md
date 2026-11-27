@@ -1,4 +1,10 @@
-# hickey-cycle-313 — `fs.open` returning a File atom
+# hickey-cycle-313 — `fs.open` returning ReadFile / WriteFile atoms
+
+**Status: Phase 1 LANDED (2026-11-27).** `ReadFile` + `WriteFile` + the four factory methods are in the prelude. The Rosetta `file-io.cxc` sample compiles and runs on the new shape. Blocking methods (`read_text` etc.) stay for one cycle then retire. Incremental streaming via `NSInputStream` / `dispatch_io` is a follow-up native-only change — today's implementation buffers the full read, and buffered writes flush on `close`.
+
+See the abstraction note below the main design for why the single-`File` shape was split into two atoms during implementation.
+
+---
 
 Scope memo. Replaces the blocking `fs.read_text` / `fs.write_text` surface with an async File atom whose phases signal I/O progress. Brings file I/O in line with the substrate's "async via lifecycles, not futures" rule (memory `corvid-async-via-lifecycles`, spec §1.11).
 
@@ -171,6 +177,24 @@ Known consumers to migrate: `ars/cxc/main.cxc` (uses `fs.read_text` in `Cli.conf
 - **Incremental streaming native layer.** Step 1 above emits chunks after full buffering. Real streaming via `NSInputStream` / `dispatch_io` is the follow-up cycle. The cxc surface doesn't change; only the native backing.
 - **HTTP cap gets the same shape.** `http.request` already planned to return an atom per memory `corvid-async-via-lifecycles`. Replaces the one landed blocking form once File lands.
 - **Statement-position `or TypedError` recovery.** Still absent at parser level; adds ambiguity (where does the recovery body end?) with little payoff once File takes over the streaming surface. Punt indefinitely.
+
+## Abstraction note — single File vs split (2026-11-27)
+
+The original design here specified a single `def File(path, mode, ...)` atom. Implementation surfaced the cost: `File` carried two unrelated state machines in one body (read-side `opening → finishing_read`, write-side `opening → opened → finishing_write`), split by an `is_read` field in every entry arm. That is the "two-headed atom" shape the design memo called out and rejected for the cap-level entry points — but the same two-headedness ends up inside the single atom type.
+
+Split into `ReadFile(path: String!)` and `WriteFile(path: String!, preload: String! = "")`:
+
+- **ReadFile** — three phases (`opening`, `finishing`, `end`). One-shot slurp. Broadcasts `read_done(content)` + `closed(bytes)` or `failed(err)`.
+- **WriteFile** — four phases (`opening`, `opened`, `finishing`, `end`). Accepts `write(data)` messages while `opened`, flushes to native on `close`. Broadcasts `closed(bytes)` or `failed(err)`. `preload` constructor arg powers `spit`'s one-shot convenience.
+
+Each atom's state machine fits in <20 lines. No mode dispatch, no cross-mode field pollution (`content_read` doesn't live in a write-only atom, `buffer` doesn't live in a read-only atom), each error path is co-located with the phase that can produce it.
+
+Cap surface still presents one conceptual seam: `open_read` and `open_write` are symmetric entry points. The user writes `src: ReadFile = fs.open_read(...)` and `dst: WriteFile = fs.open_write(...)`. Rosetta sample reads naturally.
+
+What this does NOT abstract:
+
+- Common "failure-vs-success terminal arm" shape repeats across every async prelude atom (`finishing <: finish: |: <bad> -> end :> failed(...)  |?: -> end :> <good>`). Could be sugar at the language level; punted to a later Hickey cycle.
+- Shared "resource lifecycle" supertype across ReadFile / WriteFile / future HttpRequest / future Subprocess. cxc has no inheritance/mixins by design; each atom repeats the shape. Pattern-level consistency, not code reuse.
 
 ## Tracking
 

@@ -339,15 +339,54 @@ def main:
 `Clock` moves through phases internally, emitting `tick` on each
 period and `done` when the configured count elapses. The parent
 subscribes to the phases via `<:` arms on the sub-atom's streams.
-Later `fs.open` and `http.request` will follow the same shape, with
-phases `opening` → `opened` → `reading` → `read_done` → `closed`.
-Those capabilities expose a blocking surface. See spec §1.11
-"Async lifecycle policies" for the ratified rule.
+`fs.open_read` / `fs.open_write` (hickey-cycle-313) return `ReadFile`
+/ `WriteFile` atoms on the same shape, with phases `opening` →
+`opened` → `finishing` → `end` and broadcasts `read_done(content)` /
+`chunk(data)` / `closed(bytes)` / `failed(err: IOError)`. See spec
+§1.11 "Async lifecycle policies" for the ratified rule.
 
 **Why.** Future/Promise is a value-typed handle that outlives its
 producer, which fights the substrate's actor model. Atoms are the
 substrate's async unit, and modelling completion as a phase
 transition keeps the flow inside the substrate.
+
+### Failed-vs-success terminal arm
+
+Every async atom's terminal phase has one arm that forks on
+success-vs-failure. ReadFile, WriteFile, Clock, and every future
+async atom (HttpRequest, Subprocess, TimerTask) share this shape:
+
+```elixir
+finishing <: finish:
+    |:  <failure condition> -> end
+        :> failed(err: <TypedError>(reason: "...", <domain fields>))
+    |?: -> end
+        :> <success broadcasts with payloads>
+```
+
+Conventions:
+
+- **Terminal phase is `finishing`.** Named consistently so readers
+  can scan for the completion arm.
+- **Terminal arm is triggered by a self-sent `finish` message.** The
+  prior phase stages any native-returned values via `=>` and
+  immediately `self :> finish` so the terminal arm reads committed
+  state.
+- **Failure broadcast is always `failed(err: T)`** where `T` is the
+  domain's typed-error record (`IOError`, `HttpError`, `ShellError`,
+  etc.). One record kind per domain; all failure modes for that
+  domain map to it.
+- **Success broadcasts carry data; failure broadcasts carry only
+  the error.** Success payloads name the data produced
+  (`read_done(content:)`, `closed(bytes:)`, `response(status:, body:)`).
+- **Transition to `end` on every arm of the terminal.** The atom
+  dies after one failure-or-success emission.
+
+No language-level sugar wraps this — the repetition is the honest
+finalisation contract. A reader of a new async atom recognises the
+shape immediately, and the explicit arms show whether the atom has
+one failure mode or several (WriteFile's single guarded arm vs.
+HttpRequest's status-class dispatch, for example).
 
 ## Atom-level iteration via phases, not `while`
 
