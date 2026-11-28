@@ -1,6 +1,6 @@
 # hickey-cycle-314 — `-> init` phase, no `let`, no `=` in cxc source
 
-**Status: PLAN (2026-11-28). Phase A not yet landed.**
+**Status: PLAN (2026-11-28). Phase A partially covered by existing grammar; blockers cataloged below. Phase B migration landed for 10 rosetta samples 2026-11-28.**
 
 Three co-landing grammar changes that together clear the last imperative-reading glyphs out of cxc:
 
@@ -180,14 +180,31 @@ Deliberately omitted (hickey-hat on):
 
 ### Phase A — compiler accepts new forms (old forms still work)
 
-1. Parser: field-decl with no RHS accepted. `field: T` legal.
-2. Parser: `-> init` recognized as the (only) special on-enter-at-construction phase. `init` cannot be a user-authored phase name elsewhere. Phase-chain sugar `init -> <phase>` parsed.
-3. Lower: `-> init` body runs once at atom construction, before any messages dispatch. `=>` stages inside init commit before the first user-visible phase enters.
-4. Parser: statement-position `let` kept parsing, no new form needed.
-5. Parser: pattern-position `let` keyword made optional. `or IOError(reason: m):` accepted alongside `or IOError(reason: let m):`.
-6. Parser: record-destructure in arm-header arg position accepted.
-7. Tests: round-trip each new form through compile + run.
-8. Pre-push gate green.
+**Current coverage (verified 2026-11-28 by probe-scripts in `compiler/scratch/hickey-314-audit/`):**
+
+- ✅ `field: T` (bare decl, no RHS) parses and lowers for `def main:` and no-arg atoms. Fields get staged via `=>` in the on-enter body.
+- ✅ `-> init` works as a regular on-enter phase. `init` is not a reserved name; it's just a phase that convention assigns to construction staging.
+- ❌ `init -> <phase>` phase-chain sugar is NOT supported. The parser treats it as an unreachable transition declaration. Explicit two-step form (`-> init: self :> start` + `init <: start -> running`) is required.
+- ❌ Pattern-position `let` is REQUIRED by `parse.clj:555-580`, with an explicit design comment: "dispatch patterns require the `let` prefix so the reader sees discrimination-with-name-bind as distinct from ordinary function-call argument passing." Dropping this needs a user-level design decision that contradicts the committed rationale.
+- ❌ Record-destructure in arm-header arg position — not yet probed, likely similar status.
+
+**Blockers identified during Phase B migration (require compiler changes):**
+
+1. **Empty collection literals in `=>` position.** `xs => []` is rejected (`empty-list-no-element-type`). Workaround `xs => self.xs.empty()` fails when `self.xs` is nil (unstaged field), because Objective-C nil-messaging returns nil through `.empty()`. Fix options: (a) field-type context propagates into `=>` RHS, (b) explicit type-named empty-literal syntax (`List of Int.empty()`), (c) fresh static-factory methods on typed containers.
+
+2. **Non-empty collection literals in `=>` position.** `xs => [Cell(1,0), Cell(2,1)]` triggers `lowering not yet implemented: infer-type :list (non-empty)`. The field-type context isn't being propagated to the list-literal's lowering phase. Fix: extend the `:list` type-inference pass to pick up the LHS field type when lowering a staged assignment.
+
+3. **Parameterized-atom constructor auto-inclusion.** `def Foo(args):` folds every field-without-default into the constructor signature, raising `no value provided for param X on Foo constructor (no arg and no default)` at the caller site. Workaround today: keep `= default` on the field. Fix: distinguish "field is construction-time stageable in `-> init`" from "field is constructor-required," probably via a declarative glyph or by making the compiler notice that `-> init` stages the field.
+
+**Phase A tasks that remain:**
+
+4. Fix blocker (2) — non-empty collection literal `=>` lowering. Highest-value since it unblocks every field with a literal default.
+5. Fix blocker (3) — parameterized-atom bare-field-decl semantics. Unblocks migration of prelude and all authoring-guide examples.
+6. Fix blocker (1) — empty collection literal `=>` staging. Hardest; may need a new typed-empty-literal form in the grammar.
+7. User-level design pass on `let` in pattern position before parse.clj:555-580 ships a removal.
+8. Phase-chain sugar `init -> running` as a parser post-process (rewrite to `self :> _phase_hop` + `init <: _phase_hop -> running`).
+9. Tests: round-trip each new form through compile + run.
+10. Pre-push gate green.
 
 ### Phase B — migrate every in-tree `.cxc` file
 
