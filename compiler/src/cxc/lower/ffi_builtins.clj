@@ -314,17 +314,24 @@
    ;; 2d (2026-09-02) — read a UTF-8 file into a String. Returns
    ;; `nil` on failure (missing file, permission denied, non-UTF-8
    ;; bytes). Foundation call: `+stringWithContentsOfFile:encoding:
-   ;; error:` with nil error out-param (we don't surface NSError
-   ;; details in the MVP). Callers check with `exists` first or
-   ;; branch on nil to decide whether to raise IOError. When the
-   ;; input NSString is nil (shouldn't happen from cxc code but
-   ;; harmless to guard), returns nil.
+   ;; error:`. Callers check with `exists` first or branch on nil
+   ;; to decide whether to raise IOError.
+   ;;
+   ;; 2026-11-28 (hickey-cycle-313 Phase 2) — pulls NSError.code on
+   ;; failure into `cxc_fs_last_err` so IOError raises carry a real
+   ;; err_code (NSCocoaErrorDomain: 260 missing, 257 permission,
+   ;; 261 encoding, …).
    {:return-kw :string
     :arity     1
     :emit-c    (fn [args]
-                 (str "((" (first args) ") ? "
-                      "[NSString stringWithContentsOfFile:" (first args)
-                      " encoding:NSUTF8StringEncoding error:nil] : nil)"))}
+                 (str "({ NSString *__p = " (first args) "; "
+                      "NSString *__r = nil; "
+                      "if (__p) { NSError *__err = nil; "
+                      "__r = [NSString stringWithContentsOfFile:__p "
+                      "encoding:NSUTF8StringEncoding error:&__err]; "
+                      "if (!__r) cxc_set_fs_err((int64_t)__err.code); } "
+                      "else { cxc_set_fs_err((int64_t)EINVAL); } "
+                      "__r; })"))}
    "native_fs_write_text"
    ;; 2d (2026-09-02) — write a String to a UTF-8 file, atomically.
    ;; Returns Int: byte count on success (UTF-8 byte length of content),
@@ -342,10 +349,16 @@
     :emit-c    (fn [args]
                  (let [path    (first args)
                        content (second args)]
-                   (str "((" content " && " path " && "
-                        "[" content " writeToFile:" path
-                        " atomically:YES encoding:NSUTF8StringEncoding error:nil]) "
-                        "? (NSInteger)[" content " lengthOfBytesUsingEncoding:NSUTF8StringEncoding] : -1)")))}
+                   (str "({ NSString *__p = " path "; "
+                        "NSString *__c = " content "; "
+                        "int64_t __r = -1; "
+                        "if (__p && __c) { NSError *__err = nil; "
+                        "if ([__c writeToFile:__p atomically:YES "
+                        "encoding:NSUTF8StringEncoding error:&__err]) { "
+                        "__r = (int64_t)[__c lengthOfBytesUsingEncoding:NSUTF8StringEncoding]; } "
+                        "else { cxc_set_fs_err((int64_t)__err.code); } } "
+                        "else { cxc_set_fs_err((int64_t)EINVAL); } "
+                        "__r; })")))}
    "native_subprocess_run_full"
    ;; 2026-09-03 — richer subprocess: NSTask + separate stdout/stderr
    ;; NSPipes + real exit code. Returns a JSON envelope String shaped
@@ -814,8 +827,11 @@
                       "FILE *__f = fopen([__p UTF8String], \"a\"); "
                       "if (__f) { "
                       "const char *__cs = [__c UTF8String]; "
-                      "if (fputs(__cs, __f) >= 0) __r = (int64_t)strlen(__cs); "
-                      "fclose(__f); } } "
+                      "if (fputs(__cs, __f) >= 0) { __r = (int64_t)strlen(__cs); } "
+                      "else { cxc_set_fs_err((int64_t)errno); } "
+                      "fclose(__f); } "
+                      "else { cxc_set_fs_err((int64_t)errno); } } "
+                      "else { cxc_set_fs_err((int64_t)EINVAL); } "
                       "__r; })"))}
    "native_time_now_iso"
    ;; 2026-09-03 — current wall-clock as an ISO 8601 String
@@ -925,9 +941,12 @@
     :emit-c    (fn [args]
                  (str "({ NSString *__p = " (first args) "; "
                       "NSMutableData *__r = nil; "
-                      "if (__p) { "
-                      "NSData *__d = [NSData dataWithContentsOfFile:__p]; "
-                      "if (__d) __r = [__d mutableCopy]; } "
+                      "if (__p) { NSError *__err = nil; "
+                      "NSData *__d = [NSData dataWithContentsOfFile:__p "
+                      "options:0 error:&__err]; "
+                      "if (__d) { __r = [__d mutableCopy]; } "
+                      "else { cxc_set_fs_err((int64_t)__err.code); } } "
+                      "else { cxc_set_fs_err((int64_t)EINVAL); } "
                       "__r; })"))}
    "native_fs_write_bytes"
    ;; 2026-09-03 — write raw bytes to a file. NSData writeToFile
@@ -943,8 +962,12 @@
                  (str "({ NSString *__p = " (first args) "; "
                       "NSMutableData *__b = " (second args) "; "
                       "int64_t __r = -1; "
-                      "if (__p && __b) { "
-                      "if ([(NSData *)__b writeToFile:__p atomically:YES]) __r = (int64_t)[__b length]; } "
+                      "if (__p && __b) { NSError *__err = nil; "
+                      "if ([(NSData *)__b writeToFile:__p "
+                      "options:NSDataWritingAtomic error:&__err]) { "
+                      "__r = (int64_t)[__b length]; } "
+                      "else { cxc_set_fs_err((int64_t)__err.code); } } "
+                      "else { cxc_set_fs_err((int64_t)EINVAL); } "
                       "__r; })"))}
    "native_fs_tmp_path"
    ;; 2026-09-03 — build a unique-per-call scratch path under the OS
@@ -1037,6 +1060,48 @@
                   (str "NSString *__p = " (first args) "; ")
                   "__p"
                   "removeItemAtPath:__p error:&__e"))}
+   "native_fs_fd_open_append"
+   ;; hickey-cycle-313 Phase 2 (2026-11-28) — open a file for append in
+   ;; the handle table, return Int64 handle or -1 on failure. Handle
+   ;; survives until native_fs_fd_close drops it. Underlying mode is
+   ;; libc "a" (POSIX O_APPEND), so each fwrite call is atomic against
+   ;; concurrent appenders when the kernel supports it (<PIPE_BUF).
+   {:return-kw :int
+    :arity     1
+    :emit-c    (fn [args]
+                 (str "cxc_fs_fd_open(" (first args)
+                      " ? [" (first args) " UTF8String] : NULL, \"a\")"))}
+   "native_fs_fd_write_str"
+   ;; hickey-cycle-313 Phase 2 (2026-11-28) — write a chunk to an open
+   ;; handle. Returns byte count on success, -1 on failure (bad handle,
+   ;; disk full, nil arg). errno is stamped into the fs error slot on
+   ;; failure.
+   {:return-kw :int
+    :arity     2
+    :emit-c    (fn [args]
+                 (str "cxc_fs_fd_write((int64_t)(" (first args) "), "
+                      (second args) ")"))}
+   "native_fs_fd_close"
+   ;; hickey-cycle-313 Phase 2 (2026-11-28) — close an open handle,
+   ;; freeing its slot. Returns total bytes written across the lifetime
+   ;; of the handle on success, -1 on failure (bad handle, fflush error).
+   {:return-kw :int
+    :arity     1
+    :emit-c    (fn [args]
+                 (str "cxc_fs_fd_close((int64_t)(" (first args) "))"))}
+   "native_fs_last_error"
+   ;; hickey-cycle-313 Phase 2 (2026-11-28) — read the thread-local
+   ;; slot set by the most recent fs shim failure on this thread.
+   ;; Returns 0 when no fs error has been recorded. Code domain is
+   ;; mixed on purpose: libc-backed shims (append) write POSIX errno;
+   ;; Foundation-backed shims (read_text, write_text, read_bytes,
+   ;; write_bytes) write NSError.code from NSCocoaErrorDomain.
+   ;; Callers treat non-zero as "more specific than generic failure"
+   ;; and route on the reason String for domain-independent branching.
+   {:return-kw :int
+    :arity     0
+    :emit-c    (fn [_args]
+                 "cxc_get_fs_err()")}
    "native_clock_every"
    ;; Layer 5c Step 8/10 — real method-returned Stream. Called from
    ;; Clock's `every(rate_ms: Int) -> Stream` method body; creates a
@@ -1158,6 +1223,7 @@
     "native_http_post_envelope" "native_http_download_to_file"
     "native_fs_write_text" "native_fs_write_bytes"
     "native_fs_append_text" "native_fs_copy" "native_fs_rename"
-    "native_fs_mkdirs" "native_fs_remove"})
+    "native_fs_mkdirs" "native_fs_remove"
+    "native_fs_fd_open_append" "native_fs_fd_write_str" "native_fs_fd_close"})
 
 (defn cap-call-builtin? [name] (contains? cap-call-builtins name))

@@ -1,6 +1,15 @@
 # hickey-cycle-313 — `fs.open` returning ReadFile / WriteFile atoms
 
-**Status: Phase 1 LANDED (2026-11-27).** `ReadFile` + `WriteFile` + the four factory methods are in the prelude. The Rosetta `file-io.cxc` sample compiles and runs on the new shape. Blocking methods (`read_text` etc.) stay for one cycle then retire. Incremental streaming via `NSInputStream` / `dispatch_io` is a follow-up native-only change — today's implementation buffers the full read, and buffered writes flush on `close`.
+**Status: Phase 1 + Phase 2 LANDED (2026-11-28).**
+
+Phase 1 (2026-11-27): `ReadFile` + `WriteFile` + four factory methods in the prelude. Rosetta `file-io.cxc` sample compiles and runs on the new shape.
+
+Phase 2 (2026-11-28):
+- `AppendFile` atom + `fs.open_append(path)` factory — real incremental streaming via a libc fd-handle table. Each `write(data)` chunk fwrites directly; no in-atom buffer. See BOARD-40.
+- `ReadBytesFile` atom + `fs.open_read_bytes(path)` factory — unblocked by a compiler-level fix. The data-field property-attrs classifier at `compiler/src/cxc/lower.clj:10516` had no branch for generic ObjC-pointer fields (Bytes, List/Map/Set of T), routing them to `(readonly, assign)` → `__unsafe_unretained` ivar under ARC → dangling pointer on `mutableCopy`-returning sources. Added `is-objc-ptr?` branch matching `#"^(NS|UI|CA|CF|CG|CxcStream)\w*\s*\*+$"` → `strong`. See BOARD-39.
+- errno plumbing. `_Thread_local int64_t cxc_fs_last_err` + `cxc_set_fs_err`/`cxc_get_fs_err` in runtime helpers; five fs shims populate on failure; new `native_fs_last_error` reader; prelude IOError raises pass `err_code: native_fs_last_error()`. Code domain is mixed on purpose (Foundation shims → NSError.code, libc shims → POSIX errno). See BOARD-38.
+
+Still open: real incremental streaming for `open_read` (today buffers full read via `stringWithContentsOfFile:`; chunk-fanout wants the stream-subscription substrate); atomic-write variant of `open_write` (today buffers in-atom + flushes atomically on close, which is correct but not memory-efficient for large writes — a temp-file-rename-on-close pattern would stream while preserving atomicity); BOARD-36 sub-atom scheduling quirk (unrelated to fs); removal of deprecated blocking methods (next cycle after grace period).
 
 See the abstraction note below the main design for why the single-`File` shape was split into two atoms during implementation.
 

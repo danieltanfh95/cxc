@@ -23,7 +23,7 @@ def FileSystem:
     # docs/decisions/hickey-cycle-313-fs-open-file-atom-plan.md.
     read_text(path: String) :- String!
         let r: String = native_fs_read_text(path)
-        ||: r == nil : raise IOError(reason: "read_text failed", path: path, err_code: 0)
+        ||: r == nil : raise IOError(reason: "read_text failed", path: path, err_code: native_fs_last_error())
         ||: else     : r
 
     # DEPRECATED 2026-11-27 (hickey-cycle-313). Migrate to
@@ -35,7 +35,7 @@ def FileSystem:
     # the native-List landing arrives.
     read_lines(path: String) :- String!
         let r: String = native_fs_read_text(path)
-        ||: r == nil : raise IOError(reason: "read_lines failed", path: path, err_code: 0)
+        ||: r == nil : raise IOError(reason: "read_lines failed", path: path, err_code: native_fs_last_error())
         ||: else     : r.split("\n")
 
     # DEPRECATED 2026-11-27 (hickey-cycle-313). A Bytes-returning File
@@ -46,13 +46,13 @@ def FileSystem:
     # `fs.spit(path, content)` or `fs.open_write(path) + :> write + :> close`.
     write_text(path: String, content: String) :- Int
         let n: Int = native_fs_write_text(path, content)
-        ||: n < 0 : raise IOError(reason: "write_text failed", path: path, err_code: 0)
+        ||: n < 0 : raise IOError(reason: "write_text failed", path: path, err_code: native_fs_last_error())
         ||: else  : n
 
     # DEPRECATED 2026-11-27 (hickey-cycle-313).
     write_bytes(path: String, data: Bytes) :- Int
         let n: Int = native_fs_write_bytes(path, data)
-        ||: n < 0 : raise IOError(reason: "write_bytes failed", path: path, err_code: 0)
+        ||: n < 0 : raise IOError(reason: "write_bytes failed", path: path, err_code: native_fs_last_error())
         ||: else  : n
 
     # DEPRECATED 2026-11-27 (hickey-cycle-313). Migrate to an append-mode
@@ -60,7 +60,7 @@ def FileSystem:
     # for small files.
     append_text(path: String, content: String) :- Int
         let n: Int = native_fs_append_text(path, content)
-        ||: n < 0 : raise IOError(reason: "append_text failed", path: path, err_code: 0)
+        ||: n < 0 : raise IOError(reason: "append_text failed", path: path, err_code: native_fs_last_error())
         ||: else  : n
 
     exists(path: String) :- native_fs_exists(path)
@@ -71,7 +71,7 @@ def FileSystem:
 
     mkdirs(path: String) :- Int
         let n: Int = native_fs_mkdirs(path)
-        ||: n < 0 : raise IOError(reason: "mkdirs failed", path: path, err_code: 0)
+        ||: n < 0 : raise IOError(reason: "mkdirs failed", path: path, err_code: native_fs_last_error())
         ||: else  : n
 
     # `remove(path)` returns true if the path was actually removed, false
@@ -80,22 +80,22 @@ def FileSystem:
     # an error — idempotent cleanup stays clean.
     remove(path: String) :- Bool!
         ||: native_fs_exists(path) < 1 : false
-        ||: native_fs_remove(path) < 0 : raise IOError(reason: "remove failed", path: path, err_code: 0)
+        ||: native_fs_remove(path) < 0 : raise IOError(reason: "remove failed", path: path, err_code: native_fs_last_error())
         ||: else                       : true
 
     copy(from_path: String, to_path: String) :- Int
         let n: Int = native_fs_copy(from_path, to_path)
-        ||: n < 0 : raise IOError(reason: "copy failed", path: to_path, err_code: 0)
+        ||: n < 0 : raise IOError(reason: "copy failed", path: to_path, err_code: native_fs_last_error())
         ||: else  : n
 
     rename(from_path: String, to_path: String) :- Int
         let n: Int = native_fs_rename(from_path, to_path)
-        ||: n < 0 : raise IOError(reason: "rename failed", path: to_path, err_code: 0)
+        ||: n < 0 : raise IOError(reason: "rename failed", path: to_path, err_code: native_fs_last_error())
         ||: else  : n
 
     size(path: String) :- Int
         let n: Int = native_fs_size(path)
-        ||: n < 0 : raise IOError(reason: "size failed (missing or not a regular file)", path: path, err_code: 0)
+        ||: n < 0 : raise IOError(reason: "size failed (missing or not a regular file)", path: path, err_code: native_fs_last_error())
         ||: else  : n
 
     tmp_path(prefix: String) :- native_fs_tmp_path(prefix)
@@ -110,6 +110,7 @@ def FileSystem:
     # change. The blocking methods above stay for one cycle then retire.
     slurp(path: String!)                   :- ReadFile(path: path)
     open_read(path: String!)               :- ReadFile(path: path)
+    open_read_bytes(path: String!)         :- ReadBytesFile(path: path)
     open_write(path: String!)              :- WriteFile(path: path)
     open_append(path: String!)             :- AppendFile(path: path)
     spit(path: String!, content: String!)  :- WriteFile(path: path, preload: content)
@@ -132,7 +133,7 @@ def ReadFile(path: String!):
 
     finishing <: finish:
         |:  self.content == nil -> end
-            :> failed(err: IOError(reason: "read failed", path: self.path, err_code: 0))
+            :> failed(err: IOError(reason: "read failed", path: self.path, err_code: native_fs_last_error()))
         |?: -> end
             :> read_done(content: self.content)
             :> closed(bytes: self.content.length())
@@ -162,31 +163,66 @@ def WriteFile(path: String!, preload: String! = ""):
 
     finishing <: finish:
         |:  (self.rc ?? -1) < 0 -> end
-            :> failed(err: IOError(reason: "write failed", path: self.path, err_code: 0))
+            :> failed(err: IOError(reason: "write failed", path: self.path, err_code: native_fs_last_error()))
         |?: -> end
             :> closed(bytes: self.rc ?? 0)
 
-# hickey-cycle-313 Phase 2 — AppendFile. Same shape as WriteFile but
-# flushes via append (preserves existing file contents). Replaces the
-# blocking append_text method.
+# hickey-cycle-313 Phase 2 — AppendFile. Real incremental streaming:
+# fd stays open across `write(data)` chunks, each chunk fwrites
+# directly to disk, close finalizes. No in-atom buffering. Append mode
+# (libc "a") is inherently non-atomic — writes commit immediately —
+# which matches the use case (log writers, metric accumulators).
+# WriteFile stays buffered-atomic for correctness-under-crash on
+# whole-file replacement.
 def AppendFile(path: String!):
-    buffer: String! = ""
-    rc:     Int     = 0
+    fd:       Int = -1
+    close_rc: Int = 0
 
     -> opening
         self :> start
 
+    # Direct start→opened transition so main's write/close sends don't
+    # arrive during an intermediate `check_open` self-send tick (that
+    # ordering would drop messages — see hickey-cycle-313 Phase 2
+    # notes). Open-failure is detected at close time: if fd stayed -1,
+    # native_fs_fd_close returns -1 (EBADF) and the failed branch fires.
     opening <: start -> opened
+        fd => native_fs_fd_open_append(self.path)
 
     opened <: write(data: String!) -> opened
-        buffer => self.buffer + data
+        # Chunk writes commit immediately. On a bad fd (open failed)
+        # native_fs_fd_write_str returns -1 with EBADF stamped, but we
+        # keep going — close is where "did the whole operation
+        # succeed?" is answered.
+        close_rc => native_fs_fd_write_str(self.fd ?? -1, data)
 
     opened <: close -> finishing
-        rc => native_fs_append_text(self.path, self.buffer)
+        close_rc => native_fs_fd_close(self.fd ?? -1)
         self :> finish
 
     finishing <: finish:
-        |:  (self.rc ?? -1) < 0 -> end
-            :> failed(err: IOError(reason: "append failed", path: self.path, err_code: 0))
+        |:  (self.close_rc ?? -1) < 0 -> end
+            :> failed(err: IOError(reason: "append failed", path: self.path, err_code: native_fs_last_error()))
         |?: -> end
-            :> closed(bytes: self.rc ?? 0)
+            :> closed(bytes: self.close_rc ?? 0)
+
+# hickey-cycle-313 Phase 2 — ReadBytesFile. Bytes-returning sibling of
+# ReadFile for binary payloads. Classifier fix at 2026-11-28 made this
+# shippable (prior Bytes-field ivar was `__unsafe_unretained` under
+# ARC, dangling-pointer crash on snapshot-init).
+def ReadBytesFile(path: String!):
+    data: Bytes = nil
+
+    -> opening
+        self :> start
+
+    opening <: start -> finishing
+        data => native_fs_read_bytes(self.path)
+        self :> finish
+
+    finishing <: finish:
+        |:  self.data == nil -> end
+            :> failed(err: IOError(reason: "read failed", path: self.path, err_code: native_fs_last_error()))
+        |?: -> end
+            :> read_done(data: self.data)
+            :> closed(bytes: self.data.length)

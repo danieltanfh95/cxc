@@ -2549,6 +2549,67 @@
        "    if (n <= 0) return 0;\n"
        "    return cxc_prng_next(h) % n;\n"
        "}\n\n"
+       ;; hickey-cycle-313 Phase 2 (2026-11-28) — FileSystem errno
+       ;; plumbing. Thread-local slot each fs shim can stamp on
+       ;; failure; `native_fs_last_error` reads it so cxc atoms can
+       ;; raise IOError with a non-zero err_code. Thread-local
+       ;; because concurrent fs atoms on sibling queues shouldn't
+       ;; stomp each other. Code domain is mixed on purpose —
+       ;; libc-backed shims (append) write errno, Foundation-backed
+       ;; shims (read/write_text, read/write_bytes) write
+       ;; NSError.code (NSCocoaErrorDomain). Callers treat it as
+       ;; "non-zero means something more specific than generic
+       ;; failure" and route on reason-string for domain-independent
+       ;; branching. POSIX-only mapping is a follow-up.
+       "static _Thread_local int64_t cxc_fs_last_err = 0;\n"
+       "static inline void cxc_set_fs_err(int64_t code) { cxc_fs_last_err = code; }\n"
+       "static inline int64_t cxc_get_fs_err(void) { return cxc_fs_last_err; }\n\n"
+       ;; hickey-cycle-313 Phase 2 (2026-11-28) — FileSystem file-descriptor
+       ;; table for incremental streaming. WriteFile/AppendFile hold an
+       ;; Int64 handle into this table instead of buffering content; each
+       ;; `write(data)` chunk writes directly. Cap of 128 concurrent open
+       ;; handles is a soft ceiling matching cxc_prng_count — raise if
+       ;; a workload opens more than that simultaneously. Reclamation
+       ;; on close wraps the slot back to free; count tracks peak used.
+       "#define CXC_FS_FD_MAX 128\n"
+       "static FILE *cxc_fs_fd_table[CXC_FS_FD_MAX];\n"
+       "static int64_t cxc_fs_fd_bytes[CXC_FS_FD_MAX];\n"
+       "static inline int64_t cxc_fs_fd_open(const char *path, const char *mode) {\n"
+       "    if (!path) { cxc_set_fs_err((int64_t)EINVAL); return -1; }\n"
+       "    for (int64_t i = 0; i < CXC_FS_FD_MAX; i++) {\n"
+       "        if (cxc_fs_fd_table[i] == NULL) {\n"
+       "            FILE *f = fopen(path, mode);\n"
+       "            if (!f) { cxc_set_fs_err((int64_t)errno); return -1; }\n"
+       "            cxc_fs_fd_table[i] = f;\n"
+       "            cxc_fs_fd_bytes[i] = 0;\n"
+       "            return i;\n"
+       "        }\n"
+       "    }\n"
+       "    cxc_set_fs_err((int64_t)EMFILE);\n"
+       "    return -1;\n"
+       "}\n"
+       "static inline int64_t cxc_fs_fd_write(int64_t h, NSString *s) {\n"
+       "    if (h < 0 || h >= CXC_FS_FD_MAX || !cxc_fs_fd_table[h] || !s) {\n"
+       "        cxc_set_fs_err((int64_t)EBADF); return -1;\n"
+       "    }\n"
+       "    const char *cs = [s UTF8String];\n"
+       "    size_t n = strlen(cs);\n"
+       "    size_t w = fwrite(cs, 1, n, cxc_fs_fd_table[h]);\n"
+       "    if (w < n) { cxc_set_fs_err((int64_t)errno); return -1; }\n"
+       "    cxc_fs_fd_bytes[h] += (int64_t)w;\n"
+       "    return (int64_t)w;\n"
+       "}\n"
+       "static inline int64_t cxc_fs_fd_close(int64_t h) {\n"
+       "    if (h < 0 || h >= CXC_FS_FD_MAX || !cxc_fs_fd_table[h]) {\n"
+       "        cxc_set_fs_err((int64_t)EBADF); return -1;\n"
+       "    }\n"
+       "    int64_t total = cxc_fs_fd_bytes[h];\n"
+       "    int rc = fclose(cxc_fs_fd_table[h]);\n"
+       "    cxc_fs_fd_table[h] = NULL;\n"
+       "    cxc_fs_fd_bytes[h] = 0;\n"
+       "    if (rc != 0) { cxc_set_fs_err((int64_t)errno); return -1; }\n"
+       "    return total;\n"
+       "}\n\n"
        "@protocol CXCAtom\n"
        (if (linux?)
          "@property (nonatomic, assign) dispatch_queue_t own_queue;\n"
