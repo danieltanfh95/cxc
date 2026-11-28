@@ -20,6 +20,15 @@ piece of behaviour wants, and which shapes to reach for last.
 - [compiler/examples/](../../compiler/examples/): every `.cxc` file there compiles and runs under the test suite. Working code cxc currently accepts.
 - [docs/examples/](../../docs/examples/): aspirational programs that depend on unlanded shapes (plugins, L7 bundles). See each example's `README.md` for the blocking landing.
 
+## In-flight direction (hickey-cycle-314)
+
+Two retirements are in-plan but not yet fully landed. Code below still uses the current shapes — once parser blockers lift, the guide examples will migrate in one wave.
+
+- **Field-default `field: T = value` retiring in favour of `-> init` phase staging.** Atoms are coalgebra of codata; construction is an explicit first unfolding step, not a static default. See [docs/decisions/hickey-cycle-314-no-equals-no-let-plan.md](../decisions/hickey-cycle-314-no-equals-no-let-plan.md).
+- **Statement-position `let x: T = expr` retiring.** Atoms have no scratch space — values live in fields, observations, message args, or (for recovery) pattern destructures. The authoring skill at `.claude/skills/cxc/references/authoring.md` carries the migration recipes.
+
+For new code outside this guide, prefer the new shapes where the compiler supports them (`def main:` bodies work today; parameterized atoms and collection-literal staging still need parser work).
+
 ## The one thing to internalise first
 
 **Data before code.** cxc's grammar is small enough that a design
