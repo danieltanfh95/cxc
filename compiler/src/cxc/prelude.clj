@@ -98,7 +98,8 @@
      {:name :console :kind :target
       :declarations {:def-atom ["Console"]}}
      {:name :fs :kind :target
-      :declarations {:def-atom ["FileSystem"]}}
+      :declarations {:def-atom ["FileSystem" "ReadFile" "WriteFile"
+                                "AppendFile" "ReadBytesFile"]}}
      {:name :subprocess :kind :target
       :declarations {:def-atom ["Subprocess"]}}
      {:name :env :kind :target
