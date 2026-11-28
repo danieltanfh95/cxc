@@ -8,14 +8,7 @@ def Cell:
     x: Int!
     y: Int!
 
-# common patterns used in other entries
-def Patterns:
-    glider:      Set of Cell = [Cell(1, 0), Cell(2, 1), Cell(0, 2), Cell(1, 2), Cell(2, 2)]
-    blinker:     Set of Cell = [Cell(0, 0), Cell(1, 0), Cell(2, 0)]
-    r_pentomino: Set of Cell = [Cell(1, 0), Cell(2, 0), Cell(0, 1), Cell(1, 1), Cell(1, 2)]
-    -> running
-
-# the clock. OOP has no imperative loops, so 
+# the clock. OOP has no imperative loops, so
 # we use message dispatch for iteration instead.
 def Ticker(ticks: Int!):
     count: Int! = 0
@@ -75,14 +68,13 @@ def View:
         console.write("")
 
 def main:
-    ticker: Ticker   = Ticker(20)
-    g:      Grid     = Grid(12, 12)
-    v:      View     = View()
-    pat:    Patterns = Patterns()
+    ticker: Ticker       = Ticker(20)
+    g:      Grid         = Grid(12, 12)
+    v:      View         = View()
+    glider: Set of Cell  = [Cell(1, 0), Cell(2, 1), Cell(0, 2), Cell(1, 2), Cell(2, 2)]
 
-    # start with a glider
     -> running
-        |> g.stamp(cells: pat.glider, at_x: 1, at_y: 1)
+        |> g.stamp(cells: self.glider, at_x: 1, at_y: 1)
         |> ticker.step()
 
     running <: ticker.tick(n: Int!) -> running
