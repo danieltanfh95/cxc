@@ -1,24 +1,34 @@
 # https://rosettacode.org/wiki/File_input/output
 
-def main:
-    use fs: FileSystem
-    use console: Console
-    src: ReadFile  = fs.open_read("input.txt")
-    dst: WriteFile = fs.open_write("output.txt")
-
+def Pipe(src: ReadFile!, dst: WriteFile!):
     -> reading
 
     reading <: src.read_done(content: String!) -> writing
         dst :> write(content)
 
     reading <: src.failed(err: IOError) -> end
-        console.write("read failed: " + err.reason + " (code " + err.err_code.to_string() + ")")
+        :> failed(err: err)
 
     writing <: dst.write_done -> closing
         dst :> close
 
     closing <: dst.closed(bytes: Int!) -> end
-        console.write("copied " + bytes.to_string() + " bytes")
+        :> done(bytes: bytes)
 
     closing <: dst.failed(err: IOError) -> end
-        console.write("write failed: " + err.reason + " (code " + err.err_code.to_string() + ")")
+        :> failed(err: err)
+
+def main:
+    use fs: FileSystem
+    use console: Console
+    src:  ReadFile  = fs.open_read("input.txt")
+    dst:  WriteFile = fs.open_write("output.txt")
+    pipe: Pipe      = Pipe(src: src, dst: dst)
+
+    -> running
+
+    running <: pipe.done(bytes: Int!) -> end
+        console.write("copied " + bytes.to_string() + " bytes")
+
+    running <: pipe.failed(err: IOError) -> end
+        console.write("copy failed: " + err.reason + " (code " + err.err_code.to_string() + ")")
