@@ -10499,7 +10499,31 @@
                                   (let [modifier     (:modifier f)
                                         is-atom-ptr? (contains? (:atom-env ctx) (:cxc-ty f))
                                         is-block?    (= "Block" (:cxc-ty f))
-                                        is-string?   (= "String" (:cxc-ty f))]  ; F65
+                                        is-string?   (= "String" (:cxc-ty f))  ; F65
+                                        ;; hickey-cycle-313 Phase 2 (2026-11-28) —
+                                        ;; any other ObjC-pointer field (Bytes,
+                                        ;; List/Map/Set of T, future user ObjC
+                                        ;; types) needs `strong` or its ivar
+                                        ;; becomes `__unsafe_unretained` under
+                                        ;; ARC. The `:else` branch's `assign`
+                                        ;; was fine for value-type fields (Int,
+                                        ;; records, enums) but silently wrong
+                                        ;; for ObjC-pointer fields — containers
+                                        ;; worked by accident when their source
+                                        ;; expressions happened to be
+                                        ;; autoreleased (`.append` etc.);
+                                        ;; `mutableCopy`-returning sources
+                                        ;; (native_fs_read_bytes) crashed on
+                                        ;; the next snapshot-init retain. The
+                                        ;; _State struct is a non-trivial C
+                                        ;; struct under ARC, so bare ObjC
+                                        ;; pointer fields default to __strong
+                                        ;; and the struct initializer emits
+                                        ;; objc_retain on each pointer.
+                                        is-objc-ptr? (boolean
+                                                      (and (string? (:c-type f))
+                                                           (re-find #"^(NS|UI|CA|CF|CG|CxcStream)\w*\s*\*+$"
+                                                                    (:c-type f))))]
                                     {:name (:name f)
                                      :c-type (:c-type f)
                                      ;; F33 L5 — data-field @properties
@@ -10519,6 +10543,7 @@
                                               is-block?    ["nonatomic" "readonly" "copy"]
                                               is-string?   ["nonatomic" "readonly" "copy"]  ; F65
                                               is-atom-ptr? ["readonly" "strong"]
+                                              is-objc-ptr? ["nonatomic" "readonly" "strong"]
                                               :else        ["readonly" "assign"])}))
                                 (:fields rec))
           phase-prop      {:name "phase" :c-type "NSString *"
@@ -11890,7 +11915,7 @@
                    enum-env)))
         includes          (cond-> base-includes
                             needs-abort?     (conj "<stdlib.h>")
-                            needs-runtime?   (conj "<stdlib.h>")
+                            needs-runtime?   (conj "<stdlib.h>" "<errno.h>")
                             needs-byteorder? (conj "<libkern/OSByteOrder.h>"
                                                     "<string.h>")
                             ;; F31/F35 L2 — panic()'s inline backtrace
