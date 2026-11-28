@@ -8,15 +8,17 @@ def main:
 
     -> reading
 
-    reading <: src.read_done(content: String!) -> written
+    reading <: src.read_done(content: String!) -> writing
         dst :> write(content)
-        dst :> close
 
     reading <: src.failed(err: IOError) -> end
         console.write("read failed: " + err.reason + " (code " + err.err_code.to_string() + ")")
 
-    written <: dst.closed(bytes: Int!) -> end
+    writing <: dst.write_done -> closing
+        dst :> close
+
+    closing <: dst.closed(bytes: Int!) -> end
         console.write("copied " + bytes.to_string() + " bytes")
 
-    written <: dst.failed(err: IOError) -> end
+    closing <: dst.failed(err: IOError) -> end
         console.write("write failed: " + err.reason + " (code " + err.err_code.to_string() + ")")

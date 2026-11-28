@@ -156,6 +156,7 @@ def WriteFile(path: String!, preload: String! = ""):
 
     opened <: write(data: String!) -> opened
         buffer => self.buffer + data
+        :> write_done
 
     opened <: close -> finishing
         rc => native_fs_write_text(self.path, self.buffer)
@@ -195,6 +196,7 @@ def AppendFile(path: String!):
         # keep going — close is where "did the whole operation
         # succeed?" is answered.
         close_rc => native_fs_fd_write_str(self.fd ?? -1, data)
+        :> write_done
 
     opened <: close -> finishing
         close_rc => native_fs_fd_close(self.fd ?? -1)

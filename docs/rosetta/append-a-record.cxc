@@ -5,14 +5,14 @@ def main:
     use console: Console
     log: AppendFile = fs.open_append("records.txt")
 
-    -> written
+    -> writing
         log :> write("alice:42\n")
-        log :> write("bob:17\n")
-        log :> write("carol:99\n")
+
+    writing <: log.write_done -> closing
         log :> close
 
-    written <: log.closed(bytes: Int!) -> end
+    closing <: log.closed(bytes: Int!) -> end
         console.write("appended " + bytes.to_string() + " bytes")
 
-    written <: log.failed(err: IOError) -> end
+    closing <: log.failed(err: IOError) -> end
         console.write("append failed: " + err.reason + " (code " + err.err_code.to_string() + ")")
