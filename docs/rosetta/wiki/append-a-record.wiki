@@ -1,0 +1,20 @@
+=={{header|Cxc}}==
+
+<syntaxhighlight lang="elixir">
+def main:
+    use fs: FileSystem
+    use console: Console
+    log: AppendFile = fs.open_append("records.txt")
+
+    -> writing
+        log :> write("alice:42\n")
+        log :> write("bob:17\n")
+        log :> write("carol:99\n")
+        log :> close
+
+    writing <: log.closed(bytes: Int!) -> end
+        console.write("appended " + bytes.to_string() + " bytes")
+
+    writing <: log.failed(err: IOError) -> end
+        console.write("append failed: " + err.reason + " (code " + err.err_code.to_string() + ")")
+</syntaxhighlight>

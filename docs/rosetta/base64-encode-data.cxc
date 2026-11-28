@@ -1,0 +1,14 @@
+# https://rosettacode.org/wiki/Base64_encode_data
+
+def main:
+    use fs: FileSystem
+    use console: Console
+    src: ReadBytesFile = fs.open_read_bytes("input.bin")
+
+    -> reading
+
+    reading <: src.read_done(data: Bytes) -> end
+        console.write(data.base64())
+
+    reading <: src.failed(err: IOError) -> end
+        console.write("read failed: " + err.reason + " (code " + err.err_code.to_string() + ")")

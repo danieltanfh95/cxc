@@ -14,11 +14,11 @@ def main:
         dst :> close
 
     reading <: src.failed(err: IOError) -> end
-        console.write("read failed: " + err.reason)
+        console.write("read failed: " + err.reason + " (code " + err.err_code.to_string() + ")")
 
     writing <: dst.closed(bytes: Int!) -> end
         console.write("copied " + bytes.to_string() + " bytes")
 
     writing <: dst.failed(err: IOError) -> end
-        console.write("write failed: " + err.reason)
+        console.write("write failed: " + err.reason + " (code " + err.err_code.to_string() + ")")
 </syntaxhighlight>
