@@ -212,6 +212,149 @@ def main:
 
 - `|: else` is the unguarded fall-through, must be last. Pure authoring sugar — lowers to the ungrouped N-arm form.
 
+### Phase name discipline
+
+A phase name describes what's TRUE in that state — what the atom is doing, not what it just finished doing. The name must hold for the WHOLE arm window, not only the entry moment.
+
+- `starting` is wrong when the atom is well past starting by the time arms fire. Rename to `playing`, `running`, `reading`, etc.
+- `init` is a reserved convention for the construction-staging phase (see "Construction via `-> init`" below). Never reach for `init` as a live-work phase name.
+- When the phase persists across a loop (ask → check → ask), name it for the loop's purpose: `playing`, `shuffling`, `sieving`.
+
+Audit test: read the phase name aloud at the point where each arm BODY runs. If the name reads as a lie about the atom's current situation, rename.
+
+### Construction via `-> init` (hickey-cycle-314)
+
+Atoms with construction-time staging use a dedicated `-> init` on-enter arm. Field schema stays in the declaration, initial values stage in `-> init`, then an `init <: start -> <first-user-phase>` arm hops to the first live phase:
+
+```elixir
+def main:
+    use fs: FileSystem
+    log: AppendFile
+
+    -> init
+        log => fs.open_append("records.txt")
+        self :> start
+
+    init <: start -> writing
+        log :> write("alice\n")
+```
+
+Why: `field: T = value` lies to any reader with C-family background — it looks like static assignment but the arm often overwrites it. `-> init` makes the construction-time unfolding explicit (atoms are coalgebra of codata; `init` is the first unfolding step of the seed).
+
+**Current compiler coverage (verified 2026-11-28):**
+
+- ✅ `-> init` works as a regular on-enter phase (`init` is not a reserved keyword yet; it's a convention).
+- ✅ Bare field decl (`field: T` without `= default`) works for `def main:` and no-arg atoms.
+- ❌ Parameterized atoms (`def Foo(args):`) and all other atoms treat bare field decls as REQUIRED constructor params. Fields inside such atoms still need `= default`. Fix tracked in `docs/decisions/hickey-cycle-314-no-equals-no-let-plan.md`.
+- ❌ `xs => [...]` with list/set/map literals in staged-assignment position hits lowering gaps. Keep `= [...]` field defaults for collection fields until the compiler fix lands.
+- ❌ `init -> running` phase-chain sugar is NOT yet parsed. Use the explicit two-arm form.
+
+### No statement `let` (hickey-cycle-314)
+
+Statement-position `let x: T = expr` is being retired. Atoms have no scratch space — values live in one of four homes:
+
+1. **Field** (staged via `=>` from the current arm; downstream arms read `self.field`)
+2. **Observation** (`:- Int = expr`, derived from fields, re-evaluated on each read)
+3. **Message arg** (`playing <: check(guess: Int!)`, bound by the arm header)
+4. **Pattern destructure** (inside `or <ErrType>(field: let name):` recovery — pattern-position `let` KEPT for now, see below)
+
+Migration recipes for common `let` shapes:
+
+| Current | Replacement |
+|---|---|
+| `let n: Int = a + b` (pure, one use) | inline at the use |
+| `let n: Int = a + b` (pure, multi-use) | observation on the atom |
+| `let line: String = console.readln()` + reuse | field-stage + follow-up arm reads `self.line` |
+| `let picked: Int = pick_once()` + branch on picked | `self :> apply(pick_once())` + `shuffling <: apply(picked: Int!)` arm |
+| `let count = self.stack.count()` + `self.stack.at(count - 1)` | `top :- Move! = self.stack.at(self.stack.count() - 1) ?? _sentinel` observation |
+
+The forced migration surfaces smuggled imperative reasoning. Values that need names now have ONE of four visible homes with a cxc-native glyph.
+
+**Current status.** Statement `let` still compiles; it's the convention that's retiring. New code should avoid it. Pattern-position `let` inside `or <ErrType>(reason: let m):` is kept (parse.clj:555-580 requires it with an explicit rationale: "dispatch patterns require the `let` prefix so the reader sees discrimination-with-name-bind as distinct from ordinary function-call argument passing" — revisit with user before dropping).
+
+### Orchestrator atoms (Pipe, Pump, Supervisor)
+
+When the same message sequence has to fire between two sub-atoms every time (e.g. `read → write → close → closed`), lift the orchestration into a dedicated atom instead of repeating the handshake in every caller:
+
+```elixir
+def Pipe(src: ReadFile!, dst: WriteFile!):
+    -> reading
+
+    reading <: src.read_done(content: String!) -> writing
+        dst :> write(content)
+
+    writing <: dst.write_done -> closing
+        dst :> close
+
+    closing <: dst.closed(bytes: Int!) -> end
+        :> done(bytes: bytes)
+
+    * <: src.failed(err: IOError) -> end
+        :> failed(err: err)
+
+    * <: dst.failed(err: IOError) -> end
+        :> failed(err: err)
+```
+
+Pressure test (Zen 4 "one atom until pressure"): protocol-coordination is the fourth pressure axis. If a sub-sequence of messages must fire in a fixed order between two sub-atoms, lift the coordination. Callers collapse from N arms (one per handshake step) to M arms (one per completion signal: done, failed).
+
+### Wildcard-phase error forwarding
+
+When an error can fire from any phase (sub-atom failures, external interrupts), write ONE `* <:` arm per error type instead of repeating arms per phase:
+
+```elixir
+# Phase-specific — repeats across 3 phases
+reading <: src.failed(err: IOError) -> end
+    :> failed(err: err)
+
+writing <: src.failed(err: IOError) -> end
+    :> failed(err: err)
+
+closing <: src.failed(err: IOError) -> end
+    :> failed(err: err)
+
+# Collapsed — one arm, phase-agnostic
+* <: src.failed(err: IOError) -> end
+    :> failed(err: err)
+```
+
+Concrete `phase <: msg` arms take precedence; `*` arms are the fall-through floor. Rule: N copies of the same error-forwarding arm across different source phases → collapse via `*`.
+
+### Classification observations vs dispatch
+
+When a `|:` guard chain's branches differ only in which VALUE they emit plus which phase they target, hoist the value-selection to an observation. Dispatch should encode PHASE routing, not VALUE selection.
+
+```elixir
+# Before — dispatch encodes both routing AND value
+playing <: check(guess: Int):
+    |: guess < 0 -> end
+        console.write("bye")
+    |: guess < self.secret -> playing
+        console.write("higher")
+        self :> ask
+    |: guess > self.secret -> playing
+        console.write("lower")
+        self :> ask
+    |?: -> end
+        console.write("correct!")
+
+# After — observation classifies, dispatch routes
+hint(g: Int) :- String!
+    ||: g < 0        : "bye"
+    ||: g < secret   : "higher"
+    ||: g > secret   : "lower"
+    ||: else         : "correct!"
+
+playing <: check(guess: Int):
+    |: guess < 0 or guess == self.secret -> end
+        console.write(self.hint(guess))
+    |?: -> playing
+        console.write(self.hint(guess))
+        self :> ask
+```
+
+Signal the arm body when branches differ only in a string/int/record payload — the payload belongs to a classification observation, not inside the dispatch.
+
 ### Phase declarations are optional for non-entry phases
 
 - Declare the initial phase explicitly (`-> idle`).
