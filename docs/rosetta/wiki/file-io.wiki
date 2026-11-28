@@ -1,6 +1,8 @@
 =={{header|Cxc}}==
 
 <syntaxhighlight lang="elixir">
+# https://rosettacode.org/wiki/File_input/output
+
 def Pipe(src: ReadFile!, dst: WriteFile!):
     -> reading
 
@@ -22,11 +24,15 @@ def Pipe(src: ReadFile!, dst: WriteFile!):
 def main:
     use fs: FileSystem
     use console: Console
-    pipe: Pipe = Pipe(
-        src: fs.open_read("input.txt"),
-        dst: fs.open_write("output.txt"))
+    pipe: Pipe
 
-    -> running
+    -> init
+        pipe => Pipe(
+            src: fs.open_read("input.txt"),
+            dst: fs.open_write("output.txt"))
+        self :> start
+
+    init <: start -> running
 
     running <: pipe.done(bytes: Int!) -> end
         console.write("copied " + bytes.to_string() + " bytes")

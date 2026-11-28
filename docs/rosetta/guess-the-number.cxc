@@ -3,7 +3,7 @@
 def main:
     use console: Console
     use random: Random
-    secret: Int = 0
+    secret: Int
 
     hint(g: Int) :- String!
         ||: g < 0        : "bye"
@@ -11,15 +11,16 @@ def main:
         ||: g > secret   : "lower"
         ||: else         : "correct!"
 
-    -> playing
+    -> init
         secret => random.below(100) ?? 0
         console.write("Guess 0-99:")
+        self :> start
+
+    init <: start -> playing
         self :> ask
 
     playing <: ask -> playing
-        let line:  String! = console.readln() ?? ""
-        let guess: Int!    = line.to_int_or(-1)
-        self :> check(guess)
+        self :> check((console.readln() ?? "").to_int_or(-1))
 
     playing <: check(guess: Int):
         |:  guess < 0 or guess == self.secret -> end

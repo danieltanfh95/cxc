@@ -1,12 +1,18 @@
 =={{header|Cxc}}==
 
 <syntaxhighlight lang="elixir">
+# https://rosettacode.org/wiki/Base64_encode_data
+
 def main:
     use fs: FileSystem
     use console: Console
-    src: ReadBytesFile = fs.open_read_bytes("input.bin")
+    src: ReadBytesFile
 
-    -> reading
+    -> init
+        src => fs.open_read_bytes("input.bin")
+        self :> start
+
+    init <: start -> reading
 
     reading <: src.read_done(data: Bytes) -> end
         console.write(data.base64())

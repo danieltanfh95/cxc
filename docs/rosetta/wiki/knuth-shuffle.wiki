@@ -1,13 +1,13 @@
 =={{header|Cxc}}==
 
-Lists are FP, so the shuffle is reshaped: each step picks a random index from the remaining pool, moves that element to the result, drops it from the pool, and repeats. `Random` is an explicit capability on the atom.
-
 <syntaxhighlight lang="elixir">
+# https://rosettacode.org/wiki/Knuth_shuffle
+
 def main:
     use console: Console
     use random: Random
 
-    pool: List of Int! = []
+    pool:   List of Int! = []
     result: List of Int! = []
 
     -> seeding
@@ -24,11 +24,12 @@ def main:
         |:  self.pool.count() == 0 -> printing
             self :> show(0)
         |?: -> shuffling
-            let j: Int! = random.below(self.pool.count()) ?? 0
-            let picked: Int! = self.pool.at(j) ?? 0
-            result => self.result.append(picked)
-            pool => self.pool.filter(x => x != picked)
-            self :> step
+            self :> apply_pick(self.pool.at(random.below(self.pool.count()) ?? 0) ?? 0)
+
+    shuffling <: apply_pick(picked: Int!) -> shuffling
+        result => self.result.append(picked)
+        pool   => self.pool.filter(x => x != picked)
+        self :> step
 
     printing <: show(i: Int):
         |:  i >= self.result.count() -> end

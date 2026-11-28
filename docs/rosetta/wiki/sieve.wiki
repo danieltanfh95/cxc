@@ -1,12 +1,12 @@
 =={{header|Cxc}}==
 
-Candidates grow 2..N, then repeatedly: the head is prime, filter out its multiples, continue until empty. Both the seed and the sieve run as self-send state machines.
-
 <syntaxhighlight lang="elixir">
+# https://rosettacode.org/wiki/Sieve_of_Eratosthenes
+
 def main:
     use console: Console
     candidates: List of Int! = []
-    primes: List of Int! = []
+    primes:     List of Int! = []
 
     -> seeding
         self :> seed(2)
@@ -22,10 +22,12 @@ def main:
         |:  self.candidates.count() == 0 -> printing
             self :> show(0)
         |?: -> sieving
-            let head: Int! = self.candidates.at(0) ?? 0
-            primes => self.primes.append(head)
-            candidates => self.candidates.filter(x => x % head != 0)
-            self :> sieve
+            self :> absorb(self.candidates.at(0) ?? 0)
+
+    sieving <: absorb(head: Int!) -> sieving
+        primes     => self.primes.append(head)
+        candidates => self.candidates.filter(x => x % head != 0)
+        self :> sieve
 
     printing <: show(i: Int):
         |:  i >= self.primes.count() -> end
