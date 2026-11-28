@@ -7,24 +7,24 @@ def Pipe(src: ReadFile!, dst: WriteFile!):
     reading <: src.read_done(content: String!) -> writing
         dst :> write(content)
 
-    reading <: src.failed(err: IOError) -> end
-        :> failed(err: err)
-
     writing <: dst.write_done -> closing
         dst :> close
 
     closing <: dst.closed(bytes: Int!) -> end
         :> done(bytes: bytes)
 
-    closing <: dst.failed(err: IOError) -> end
+    * <: src.failed(err: IOError) -> end
+        :> failed(err: err)
+
+    * <: dst.failed(err: IOError) -> end
         :> failed(err: err)
 
 def main:
     use fs: FileSystem
     use console: Console
-    src:  ReadFile  = fs.open_read("input.txt")
-    dst:  WriteFile = fs.open_write("output.txt")
-    pipe: Pipe      = Pipe(src: src, dst: dst)
+    pipe: Pipe = Pipe(
+        src: fs.open_read("input.txt"),
+        dst: fs.open_write("output.txt"))
 
     -> running
 
