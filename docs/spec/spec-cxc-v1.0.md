@@ -79,6 +79,29 @@
 > not authoritative. Live-code examples using retired section
 > headers (`data:` / `metadata:` / etc.) are historical
 > illustrations of the underlying mechanism.
+>
+> **In-flight direction (not yet ratified):**
+>
+> - **Field-default `field: T = value` retiring, `-> init` phase staging
+> replacing** (hickey-cycle-314, plan committed 2026-11-28). The `=`
+> glyph reads imperative to C-family readers in a message-driven atom
+> model where state only changes through `<: msg -> phase` with `=>`.
+> Atoms are coalgebra of codata; the honest construction form is a
+> dedicated `-> init` on-enter that stages seed values then hops to
+> the first user-visible phase. Field declarations become schema-only
+> (`field: T`). Records keep `= default` for genuine data-schema
+> defaults. Parser blockers cataloged in the decision doc:
+> parameterized-atom constructor auto-inclusion of bare field decls,
+> empty / non-empty collection literal `=>` staging lowering gaps.
+> See [../../docs/decisions/hickey-cycle-314-no-equals-no-let-plan.md](../decisions/hickey-cycle-314-no-equals-no-let-plan.md).
+> - **Statement-position `let x: T = expr` retiring** (hickey-cycle-314).
+> Atoms are declarative state machines — fields, observations, message
+> args, and recovery-pattern destructures are the four homes for every
+> named value. Local scratch has no home. Migration recipes in the
+> authoring skill at `.claude/skills/cxc/references/authoring.md`.
+> Pattern-position `let` inside `or <ErrType>(field: let name):`
+> recovery stays pending separate user review (parse.clj:555-580 has
+> explicit design rationale for retaining it).
 
 **Name.** cxc, pronounced letter-by-letter, reads as **channels-C**, positioned in the naming lineage of **objc** (objective-C). Just as objc added object-orientation on top of C, cxc adds channels / CSP / the atom substrate on top of the C-family systems lineage. The name IS a positioning claim: cxc is what a modern Swift/ObjC-ecosystem developer reaches for when they want the substrate that objc→Swift didn't deliver.
 
