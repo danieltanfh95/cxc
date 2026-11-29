@@ -670,6 +670,11 @@
               env (.environment pb)
               _   (.put env "FL17_PRESENT" "hello-from-fl17")
               _   (.remove env "FL17_DEFINITELY_UNSET_XYZ")
+              ;; 44aa460 lit the REPL listener by default; its
+              ;; `listening` / `ready` lines land on stderr, which
+              ;; this test folds back into stdout. Opt out so the
+              ;; asserted lines stay at index 0 and 1.
+              _   (.put env "CXC_REPL" "0")
               _   (.redirectErrorStream pb true)
               p   (.start pb)
               _   (.waitFor p)
