@@ -180,9 +180,10 @@ Deliberately omitted (hickey-hat on):
 
 ### Phase A — compiler accepts new forms (old forms still work)
 
-**Current coverage (verified 2026-11-28 by probe-scripts in `compiler/scratch/hickey-314-audit/`):**
+**Current coverage (verified 2026-11-28 by probe-scripts in `compiler/scratch/hickey-314-audit/`, corrected 2026-11-29):**
 
-- ✅ `field: T` (bare decl, no RHS) parses and lowers for `def main:` and no-arg atoms. Fields get staged via `=>` in the on-enter body.
+- ✅ `field: T` (bare decl, no RHS) parses and lowers for `def main:`. Fields get staged via `=>` in the on-enter body.
+- ❌ Bare-decl fields in **non-`def main:`** atoms, **including no-arg atoms** like `def Counter:`, fail at construct time with `cxc-user-error: no value provided for param <name> on <Atom> constructor (no arg and no default)`. The constructor-synthesis path treats every default-less field as a required ctor arg, regardless of whether `-> init` stages the field. The 2026-11-28 audit probes under-tested this case (probes only exercised `def main:`). Blocker 3 below is the cataloged fix. Empirical refutation: migrating `docs/writing-corvid/patterns/01-single-atom.cxc`'s `def Counter:` to bare-decl + `-> init: n => 0` hit this error on `./compiler/bin/cxc compile` 2026-11-29.
 - ✅ `-> init` works as a regular on-enter phase. `init` is not a reserved name; it's just a phase that convention assigns to construction staging.
 - ❌ `init -> <phase>` phase-chain sugar is NOT supported. The parser treats it as an unreachable transition declaration. Explicit two-step form (`-> init: self :> start` + `init <: start -> running`) is required.
 - ❌ Pattern-position `let` is REQUIRED by `parse.clj:555-580`, with an explicit design comment: "dispatch patterns require the `let` prefix so the reader sees discrimination-with-name-bind as distinct from ordinary function-call argument passing." Dropping this needs a user-level design decision that contradicts the committed rationale.
@@ -194,7 +195,7 @@ Deliberately omitted (hickey-hat on):
 
 2. **Non-empty collection literals in `=>` position.** `xs => [Cell(1,0), Cell(2,1)]` triggers `lowering not yet implemented: infer-type :list (non-empty)`. The field-type context isn't being propagated to the list-literal's lowering phase. Fix: extend the `:list` type-inference pass to pick up the LHS field type when lowering a staged assignment.
 
-3. **Parameterized-atom constructor auto-inclusion.** `def Foo(args):` folds every field-without-default into the constructor signature, raising `no value provided for param X on Foo constructor (no arg and no default)` at the caller site. Workaround today: keep `= default` on the field. Fix: distinguish "field is construction-time stageable in `-> init`" from "field is constructor-required," probably via a declarative glyph or by making the compiler notice that `-> init` stages the field.
+3. **Atom constructor auto-inclusion (scope wider than "parameterized atoms").** Every `def Atom:` other than `def main:` — explicitly parameterized (`def Foo(args):`) **and** no-arg (`def Counter:`) — folds every field-without-default into the constructor signature, raising `no value provided for param X on <Atom> constructor (no arg and no default)` at the caller site. Workaround today: keep `= default` on the field. Fix: distinguish "field is construction-time stageable in `-> init`" from "field is constructor-required," probably via a declarative glyph or by making the compiler notice that `-> init` stages the field. Empirical note: the `def main:`-only unblock means Phase B migration of authoring-guide `patterns/01-single-atom.cxc` through `patterns/06-atom-loop-counter.cxc`, every rosetta `.cxc` sample, every `compiler/examples/*.cxc` that defines a non-main atom, and every prelude capability atom is BLOCKED on this. The single highest-leverage Phase A fix.
 
 **Phase A tasks that remain:**
 

@@ -3,14 +3,15 @@ def Aggregator:
     total: Int! = 0
     count: Int! = 0
 
+    avg :- ||: self.count > 0 : self.total / self.count
+           ||: else           : 0
+
     idle <: add(v: Int) -> idle
         total => total + v
         count => count + 1
 
     idle <: report -> idle
-        let avg: Int! = ||: count > 0 : total / count
-                        ||: else    : 0
-        console.write("count=" + count.to_string() + " total=" + total.to_string() + " avg=" + avg.to_string())
+        console.write("count=" + count.to_string() + " total=" + total.to_string() + " avg=" + self.avg.to_string())
 
 def main:
     a: Aggregator! = Aggregator()
