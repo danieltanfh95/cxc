@@ -6,5 +6,8 @@ def main:
         let status: Int = fs.write_text("/tmp/cxc-fs-test.txt", "hello from cxc")
         let content: String = fs.read_text("/tmp/cxc-fs-test.txt")
         console.write(content)
+        self :> finish
+
+    running <: finish -> end
 
     -> end

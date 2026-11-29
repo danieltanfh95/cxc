@@ -259,6 +259,15 @@
                       (.put (.environment pb)
                             (subs s 0 eq) (subs s (inc eq))))))
         _       (.put (.environment pb) "CXC_REPL" "1")
+        ;; S0 2026-11-28 — default-on REPL moved the socket to
+        ;; $XDG_RUNTIME_DIR or ~/.cache/cxc. Pin the child's
+        ;; XDG_RUNTIME_DIR to /tmp so the scenario harness keeps
+        ;; its old socket-path expectation. Also enable chaos
+        ;; explicitly: default-on REPL locks chaos behind
+        ;; CXC_REPL_CHAOS=1 to keep fault injection out of
+        ;; non-opt-in builds.
+        _       (.put (.environment pb) "XDG_RUNTIME_DIR" "/tmp")
+        _       (.put (.environment pb) "CXC_REPL_CHAOS" "1")
         p       (.start pb)
         pid     (.pid p)
         sock    (str "/tmp/cxc-repl-" pid ".sock")

@@ -1,18 +1,27 @@
 # REPL — live introspection and perturbation
 
-Every cxc binary built after cycle 239 can open an in-process REPL socket on demand. The socket serves a line-based protocol for atom introspection (`:atoms`, `:read`), message injection (`:send`), and runtime perturbation (`:chaos`). The intended use is interactive authoring, live debugging, and residuality probing — the trace is the post-hoc record, the REPL is the live perturbation hand.
+Every cxc binary opens an in-process REPL socket at startup by default. The socket serves a line-based protocol for atom introspection (`:atoms`, `:read`), message injection (`:send`), runtime perturbation (`:chaos`), and hot-reload swap (`:swap`, `:swap_batch`). The intended use is interactive authoring, live debugging, and residuality probing. Traces are the post-hoc record, the REPL is the live perturbation hand.
 
 ## Starting the REPL
 
-Opt-in via `CXC_REPL=1` in the environment at process start. No compile flag needed — the stub is emitted into every binary and gated on the env var at `main()` entry.
+Default-on since S0 (2026-11-28). The listener spawns at `main()` entry unless `CXC_REPL=0` is set explicitly. The stub is emitted into every binary.
 
 ```bash
-CXC_REPL=1 ./my-binary &
-# → stderr: cxc-repl: listening on /tmp/cxc-repl-<pid>.sock
-#          cxc-repl: ready on /tmp/cxc-repl-<pid>.sock
+./my-binary &
+# → stderr: cxc-repl: listening on $XDG_RUNTIME_DIR/cxc-repl-<pid>.sock
+#          cxc-repl: ready on $XDG_RUNTIME_DIR/cxc-repl-<pid>.sock
+#   (falls back to ~/.cache/cxc/cxc-repl-<pid>.sock when XDG_RUNTIME_DIR is unset)
 ```
 
-Side effect: when `CXC_REPL=1` is set and the program would otherwise exit when `main` returns (no `dispatch_main`, no `main_runloop`, no `uikit`), the binary falls into `dispatch_main()` instead so the main queue keeps draining. `:send` ops land on actual arms, and the process stays alive until killed.
+The socket file is `chmod 0600` after bind. Combined with a user-local base directory, the attack surface is same-uid only.
+
+Three environment gates:
+
+- `CXC_REPL=0` — opt out of the default-on REPL entirely. Listener does not start.
+- `CXC_REPL_CHAOS=1` — enable the `chaos` op. Default-off so fault injection stays out of non-opt-in builds. Without this, `chaos` returns `error:chaos-disabled`.
+- `CXC_REPL_HOLD=1` — when the program would otherwise exit on `main` return (no `dispatch_main`, no `main_runloop`, no `uikit`), fall into `dispatch_main()` instead so the main queue keeps draining and `:send` ops land. Default-off so default-on REPL does not change program lifetime.
+
+Pre-S0 binaries used opt-in `CXC_REPL=1`, the `/tmp/cxc-repl-<pid>.sock` path, and bundled the dispatch_main hold with `CXC_REPL`. The three gates are now separate so each can be set on its own.
 
 ## Client
 
@@ -44,7 +53,9 @@ Any client that speaks `AF_UNIX` + line framing works. The protocol is deliberat
 | `atoms` | — | JSON array of `{id, class, phase}` for every live atom |
 | `read` | `<atom-id> <field-or-obs>` | stringified value |
 | `send` | `<atom-id> <selector>` | `ok` after enqueue (zero-arg only in this slice) |
-| `chaos` | `<rate>` (0.0 – 1.0) | `chaos:drop_rate=<rate>` |
+| `chaos` | `<rate>` (0.0 – 1.0) | `chaos:drop_rate=<rate>`, gated on `CXC_REPL_CHAOS=1` |
+| `swap` | `<class> <selector> <dylib> <symbol>` | `ok` or `error:swap:rc=<n>` |
+| `swap_batch` | `<class> <dylib> <sel1> <sym1> <sel2> <sym2> ...` | `ok:<N>` or `error:swap_batch:rc=<n>:idx=<i>` |
 
 `<atom-id>` is the hex pointer string returned by `:atoms` (e.g. `0x104936060`). Selectors are the C-level ObjC selector names, which for a cxc arm `running <: bump -> running` are just `bump`. Multi-arg messages encode their selector as `nameWitharg1:arg2:` under the cxc emission convention; those aren't callable from the REPL in the current slice (:send accepts zero-arg only).
 
@@ -97,11 +108,13 @@ cxc> read 0x104936060 current_phase
 
 ## Deferred ops
 
-- `:swap <dylib> <cls>.<sel>` — hot-reload method-body swap. Design in `docs/design/hot-reload.md`. Needs daemon-side delta compile pipeline.
+- `:send` with typed args — needs a JSON → ObjC encoder keyed on selector-type-signature reflection. Roadmap S3 in `docs/design/condition-system-roadmap.md`.
+- `:restarts <atom>` — list arm tags guarded-open at the atom's current phase. Roadmap S1.
+- `:inspect <atom>` — one-call dump of every ivar via `class_copyIvarList`. Roadmap S1.
+- `:faults` / `:resume` — suspending fault phase hooks. Roadmap S4.
 - `:branch <viewer-counterfactual>` — timeline branching. Lives in the trace viewer, not the runtime.
-- `:send` with typed args — needs a JSON → ObjC encoder keyed on selector-type-signature reflection.
 
-The IPC substrate doesn't change for any of these; each is a new case in `_cxc_repl_handle`.
+The IPC substrate doesn't change for any of these. Each is a new case in `_cxc_repl_handle` plus whichever emission/runtime pieces back it. Hot-reload swap (`:swap`, `:swap_batch`) is shipped as of S0; the daemon-side delta compile pipeline that produces loadable dylibs is the next increment (roadmap S2, `docs/design/hot-reload.md`).
 
 ## Wiring into replsh
 

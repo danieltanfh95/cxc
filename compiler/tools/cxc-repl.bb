@@ -1,28 +1,33 @@
 #!/usr/bin/env bb
 ;; cxc-repl — client for the in-binary REPL socket.
 ;;
-;; A cxc binary compiled with the standard pipeline opens
-;; /tmp/cxc-repl-<pid>.sock when launched with CXC_REPL=1 in its
-;; environment. This script speaks the line-based protocol:
+;; Every cxc binary opens a REPL socket at startup by default (S0,
+;; 2026-11-28). Path resolution matches the runtime:
+;;   1. $XDG_RUNTIME_DIR/cxc-repl-<pid>.sock
+;;   2. ~/.cache/cxc/cxc-repl-<pid>.sock
+;;   3. /tmp/cxc-repl-<pid>.sock         (pre-S0 binaries + backcompat)
 ;;
+;; Protocol:
 ;;   ping
 ;;   atoms
 ;;   read <atom-id> <obs-or-field-name>
 ;;   send <atom-id> <selector>
-;;   chaos <rate>            ; 0.0 .. 1.0, drop fraction of async sends
+;;   chaos <rate>            ; needs CXC_REPL_CHAOS=1 in the binary's env
+;;   swap  <class> <sel> <dylib> <symbol>
+;;   swap_batch <class> <dylib> <sel1> <sym1> <sel2> <sym2> ...
 ;;
 ;; Usage:
-;;   cxc-repl <pid> <op> [args...]     ; one-shot
+;;   cxc-repl <pid> <op> [args...]     ; one-shot by pid
 ;;   cxc-repl <pid>                    ; interactive — reads stdin lines
-;;   cxc-repl auto <op> [args...]      ; picks the newest /tmp/cxc-repl-*.sock
+;;   cxc-repl auto <op> [args...]      ; picks the newest cxc-repl-*.sock
 ;;
 ;; Examples:
-;;   ./my-binary &                     ; (CXC_REPL already in env)
+;;   ./my-binary &                     ; REPL opens on default path
 ;;   cxc-repl $! ping
 ;;   cxc-repl $! atoms
 ;;   cxc-repl auto read 0x104936060 n
 ;;   cxc-repl auto send 0x104936060 bump
-;;   cxc-repl auto chaos 0.1
+;;   cxc-repl auto chaos 0.1           ; requires CXC_REPL_CHAOS=1 at launch
 ;;
 ;; Return: the socket response on stdout, exit 0. Error on stderr with
 ;; exit 1 for missing socket / connection failure.
@@ -35,20 +40,46 @@
         [java.nio ByteBuffer]
         [java.nio.charset StandardCharsets])
 
+(defn- candidate-socket-dirs
+  "Return the base directories to search for cxc REPL sockets, in
+   the same resolution order the runtime uses (S0, 2026-11-28):
+     1. $XDG_RUNTIME_DIR
+     2. $HOME/.cache/cxc
+     3. /tmp  (pre-S0 binaries, kept for backcompat)"
+  []
+  (->> [(System/getenv "XDG_RUNTIME_DIR")
+        (when-let [home (System/getenv "HOME")]
+          (str home "/.cache/cxc"))
+        "/tmp"]
+       (remove nil?)
+       distinct
+       (filter #(.isDirectory (java.io.File. ^String %)))))
+
 (defn- resolve-sock-path [pid]
   (cond
     (= pid "auto")
-    ;; fs/glob skips sockets on some platforms; shell out to a plain
-    ;; directory walk so AF_UNIX nodes show up.
-    (->> (fs/list-dir "/tmp")
-         (filter #(re-matches #"cxc-repl-\d+\.sock" (str (fs/file-name %))))
+    ;; fs/glob skips sockets on some platforms. Walk each candidate
+    ;; directory with the plain File API and pick the newest hit.
+    (->> (candidate-socket-dirs)
+         (mapcat (fn [dir]
+                   (->> (fs/list-dir dir)
+                        (filter #(re-matches
+                                   #"cxc-repl-\d+\.sock"
+                                   (str (fs/file-name %)))))))
          (sort-by #(.toMillis ^java.nio.file.attribute.FileTime
                               (fs/last-modified-time %)))
          last
          str)
 
     (re-matches #"\d+" pid)
-    (str "/tmp/cxc-repl-" pid ".sock")
+    ;; Try each candidate directory for a socket with this pid; return
+    ;; the first that exists. Falls through to the legacy /tmp path
+    ;; as the last candidate when neither XDG nor cache dir has it.
+    (or (some (fn [dir]
+                (let [p (str dir "/cxc-repl-" pid ".sock")]
+                  (when (fs/exists? p) p)))
+              (candidate-socket-dirs))
+        (str "/tmp/cxc-repl-" pid ".sock"))
 
     :else
     pid))
