@@ -243,6 +243,8 @@ Record-position `= default` stays legal (records aren't coalgebras). Field-posit
 
 6. **Variant payload story.** Currently cxc enum cases don't carry payload data (per [[corvid-failure-and-dispatch]], enums + records-with-tag cover the variant-payload case). Pattern-position destructure on `<Enum>.<case>(…)` only matters if payload-carrying enum cases land as a separate feature. If they don't, the pattern grammar collapses to record-destructure + no-payload variant-match. Decision: ship pattern grammar assuming record-destructure only; variant-payload is a separate cycle.
 
+7. **Plugin manifest `=` defaults.** 48 sites across the tree carry `=`-defaulted metadata fields inside `def plugin:` bodies: `name: String! = "..."`, `version: SemVer! = SemVer(0, 1, 0)`, `compat: VersionRange! = VersionRange(...)`, occasionally `runtime_shape: RuntimeShape! = ...`. Plugins are not coalgebras (no `-> phase`, no `<: msg` transitions), so the "glyph lies about mutability" rationale (§Why) does not apply. Plugins read more like records-with-dispatch-tag than like atoms. Default decision: plugin manifest fields are record-like; `=` stays legal there, same as record defaults (§5.1-1). Phase C parse-error retires `=` on atom fields only. Confirm this before Phase C lands so plugin files don't trip the new parse error. Opus 5.5 scan 2026-11-29 flagged these 48 sites as `?` pending this decision.
+
 ## Migration cost estimate
 
 Driven by task #184 audit manifest. Expected scope (pre-audit guess):
