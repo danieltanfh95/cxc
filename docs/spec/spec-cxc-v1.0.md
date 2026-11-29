@@ -929,8 +929,11 @@ A "type" is a named contract: a set of accepted messages with signatures, precon
 
     ```cxc
     def Counter:
-        count: Int = 0
+        count: Int
         |: 0 <= count <= 100                # chained comparison, reads mathematically
+
+        -> init
+            count => 0
     ```
 
     cxc supports Python-style chained comparisons: `0 <= count <= 100` is sugar for `0 <= count and count <= 100`, with `count` evaluated once. This is the reading closest to standard mathematical notation for range predicates. It composes naturally with `and` / `or` for compound conditions.

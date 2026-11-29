@@ -94,7 +94,7 @@ def Enemy:
     # attacked still takes damage. `* <:` for universal reaction.
 
     * <: player.attacked(damage: Int) -> self
-        when: in_range()
+        |: in_range()
         |> self.take_hit(damage: damage)
 
     # --- Self-directed transitions -------------------------------
@@ -105,11 +105,11 @@ def Enemy:
         # ... chase movement logic (elided)
 
     hunting <: take_hit(damage: Int) -> hunting
-        when: hp - damage > 0
+        |: hp - damage > 0
         hp => hp - damage
 
     hunting <: take_hit(damage: Int) -> end
-        when: hp - damage <= 0
+        |: hp - damage <= 0
 
     # --- Entry hook on `end` (I1-revised shape) ------------------
     # `-> <phase>` header with an indented body is the entry-hook
