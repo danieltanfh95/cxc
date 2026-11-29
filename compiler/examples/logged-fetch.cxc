@@ -24,5 +24,8 @@ def main:
         console.write("logline: " + read_back.trim())
         console.write("status: " + stat.to_string())
         console.write("corr_len: " + corr.length().to_string())
+        self :> finish
+
+    running <: finish -> end
 
     -> end

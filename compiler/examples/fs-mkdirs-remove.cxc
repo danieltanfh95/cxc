@@ -14,5 +14,8 @@ def main:
         console.write("wr_rc: " + wr_rc.to_string())
         console.write("rm_rc: " + rm_rc.to_string())
         console.write("ex_after_rm: " + ex2.to_string())
+        self :> finish
+
+    running <: finish -> end
 
     -> end

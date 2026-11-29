@@ -15,5 +15,8 @@ def main:
         console.write("has_beta: " + names.contains("beta.txt").to_string())
         console.write("has_gamma: " + names.contains("gamma.txt").to_string())
         console.write("missing_empty: " + (missing.length() == 0).to_string())
+        self :> finish
+
+    running <: finish -> end
 
     -> end

@@ -14,5 +14,8 @@ def main:
         console.write("wrote: " + n.to_string())
         let content: String! = fs.read_lines(tmp)
         console.write(content)
+        self :> finish
+
+    running <: finish -> end
 
     -> end

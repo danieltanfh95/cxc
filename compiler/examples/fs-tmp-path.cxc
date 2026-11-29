@@ -15,5 +15,8 @@ def main:
         console.write("c_no_dash: " + c.contains("agent-").to_string())
         console.write("ex_a: " + ex_a.to_string())
         console.write("sz_a: " + sz_a.to_string())
+        self :> finish
+
+    running <: finish -> end
 
     -> end

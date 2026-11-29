@@ -16,5 +16,8 @@ def main:
         console.write("bytes_len: " + n.to_string())
         console.write("roundtrip_eq: " + (msg == back).to_string())
         console.write("disk_roundtrip_eq: " + (msg == rd_back).to_string())
+        self :> finish
+
+    running <: finish -> end
 
     -> end

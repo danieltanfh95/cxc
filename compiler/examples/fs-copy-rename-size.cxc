@@ -34,5 +34,8 @@ def main:
         console.write("size_renamed: " + sz3.to_string())
         console.write("missing_size: " + missing.to_string())
         console.write("dir_size: " + dir_sz.to_string())
+        self :> finish
+
+    running <: finish -> end
 
     -> end

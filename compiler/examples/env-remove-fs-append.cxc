@@ -20,5 +20,8 @@ def main:
         console.write("append_rc1: " + ap1.to_string())
         console.write("append_rc2: " + ap2.to_string())
         console.write("read_back: " + contents)
+        self :> finish
+
+    running <: finish -> end
 
     -> end

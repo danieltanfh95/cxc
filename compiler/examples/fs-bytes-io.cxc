@@ -21,5 +21,8 @@ def main:
         console.write("read_len: " + sz.to_string())
         console.write("disk_size: " + ex_sz.to_string())
         console.write("miss_nil: " + (miss == nil).to_string())
+        self :> finish
+
+    running <: finish -> end
 
     -> end

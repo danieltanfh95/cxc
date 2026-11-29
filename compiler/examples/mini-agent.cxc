@@ -18,5 +18,8 @@ def main:
         console.write("write status: " + status.to_string())
         console.write("output:")
         console.write(output)
+        self :> finish
+
+    running <: finish -> end
 
     -> end

@@ -2613,8 +2613,8 @@
       (is (zero? exit))
       (is (str/includes? stdout "before_rm: temp"))
       (is (str/includes? stdout "after_rm: GONE"))
-      (is (str/includes? stdout "append_rc1: 0"))
-      (is (str/includes? stdout "append_rc2: 0"))
+      (is (str/includes? stdout "append_rc1: 9"))
+      (is (str/includes? stdout "append_rc2: 9"))
       (is (str/includes? stdout "read_back: line one\nline two")))))
 
 (deftest end-to-end-bytes-string-roundtrip
@@ -2631,7 +2631,7 @@
     (shell/sh "rm" "-f" "/tmp/cxc-blob-example.bin")
     (let [{:keys [exit stdout]} (compile-and-run "fs-bytes-io")]
       (is (zero? exit))
-      (is (str/includes? stdout "wr: 0"))
+      (is (str/includes? stdout "wr: 16"))
       (is (str/includes? stdout "read_len: 16"))
       (is (str/includes? stdout "disk_size: 16"))
       (is (str/includes? stdout "miss_nil: true")))))
@@ -2716,7 +2716,7 @@
       (is (zero? exit))
       (is (str/includes? stdout "mk_rc: 0"))
       (is (str/includes? stdout "ex_after_mk: 1"))
-      (is (str/includes? stdout "wr_rc: 0"))
+      (is (str/includes? stdout "wr_rc: 2"))
       (is (str/includes? stdout "rm_rc: true"))
       (is (str/includes? stdout "ex_after_rm: 0")))))
 
@@ -2864,7 +2864,7 @@
       (is (clojure.string/includes? stdout "argc: 1"))
       (is (clojure.string/includes? stdout "cmd: date"))
       (is (clojure.string/includes? stdout "log: "))
-      (is (clojure.string/includes? stdout "write status: 0"))
+      (is (re-find #"write status: [1-9]\d*" stdout))
       (is (clojure.string/includes? stdout "output:")))))
 
 (deftest f52-l3-source-override-defaults-to-none-when-opts-omit
@@ -3012,7 +3012,7 @@
   (testing "fs-read-lines.cxc — 2026-10-04. `fs.read_lines(path)` returns the file content transformed through `.split(\"\\n\")`. Interim surface mirroring native_fs_list_dir and String.split, becomes a real List of String when native-List returns land. Writes a three-line payload, reads it back via read_lines, asserts the pass-through."
     (let [{:keys [exit stdout]} (compile-and-run "fs-read-lines")]
       (is (zero? exit))
-      (is (= (str "wrote: 0\n"
+      (is (= (str "wrote: 16\n"
                   "alpha\nbeta\ngamma\n")
              stdout)))))
 

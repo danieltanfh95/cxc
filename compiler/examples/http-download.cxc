@@ -12,5 +12,8 @@ def main:
         console.write("rc: " + rc.to_string())
         console.write("size>500: " + (sz > 500).to_string())
         console.write("prefix: " + head)
+        self :> finish
+
+    running <: finish -> end
 
     -> end
