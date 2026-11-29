@@ -56,6 +56,8 @@ Any client that speaks `AF_UNIX` + line framing works. The protocol is deliberat
 | `chaos` | `<rate>` (0.0 – 1.0) | `chaos:drop_rate=<rate>`, gated on `CXC_REPL_CHAOS=1` |
 | `swap` | `<class> <selector> <dylib> <symbol>` | `ok` or `error:swap:rc=<n>` |
 | `swap_batch` | `<class> <dylib> <sel1> <sym1> <sel2> <sym2> ...` | `ok:<N>` or `error:swap_batch:rc=<n>:idx=<i>` |
+| `inspect` | `<atom-id>` | JSON object `{ivar-name: stringified-value}` for every direct ivar |
+| `restarts` | `<atom-id>` | JSON array of `{selector, has_guard, wildcard}` for arms open at the atom's current phase |
 
 `<atom-id>` is the hex pointer string returned by `:atoms` (e.g. `0x104936060`). Selectors are the C-level ObjC selector names, which for a cxc arm `running <: bump -> running` are just `bump`. Multi-arg messages encode their selector as `nameWitharg1:arg2:` under the cxc emission convention; those aren't callable from the REPL in the current slice (:send accepts zero-arg only).
 
@@ -109,8 +111,7 @@ cxc> read 0x104936060 current_phase
 ## Deferred ops
 
 - `:send` with typed args — needs a JSON → ObjC encoder keyed on selector-type-signature reflection. Roadmap S3 in `docs/design/condition-system-roadmap.md`.
-- `:restarts <atom>` — list arm tags guarded-open at the atom's current phase. Roadmap S1.
-- `:inspect <atom>` — one-call dump of every ivar via `class_copyIvarList`. Roadmap S1.
+- `:restarts <atom>` with guard-eval — current S1c returns `has_guard` as authoring intent, not live guard state. Live guard evaluation lands with S4 suspending-fault-phase work.
 - `:faults` / `:resume` — suspending fault phase hooks. Roadmap S4.
 - `:branch <viewer-counterfactual>` — timeline branching. Lives in the trace viewer, not the runtime.
 

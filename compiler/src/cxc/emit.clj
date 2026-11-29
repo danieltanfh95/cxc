@@ -2098,6 +2098,79 @@
          (str/join "\n" parts)
          "\n}")))
 
+(defn- phase-const->name-map
+  "S1b 2026-11-29 — build `{const-name -> phase-name}` from a class's
+   `:phase-constants` so the restart-menu metadata can emit the
+   human-readable phase name alongside each arm."
+  [cls]
+  (into {} (map (juxt :name :value) (:phase-constants cls))))
+
+(defn- restart-entries-for-class
+  "S1b 2026-11-29 — enumerate every user message-triggered arm on a
+   class. Returns a seq of `{:cls :phase :selector :has-guard?
+   :wildcard?}`. Each method with at least one `:transition-branch`
+   node contributes one entry per branch; the branch's
+   `:source-phase-const` resolves to the phase name via
+   `phase-const->name-map`. Wildcard-source arms emit `:phase=\"\"`
+   and `:wildcard?=true`."
+  [cls]
+  (let [cls-name (str (:name cls))
+        const->name (phase-const->name-map cls)]
+    (->> (:methods cls)
+         (mapcat
+          (fn [m]
+            (let [sel (str (:selector m))]
+              (keep (fn [stmt]
+                      (when (= :transition-branch (:node stmt))
+                        (let [src-const (:source-phase-const stmt)
+                              src-name  (when src-const
+                                          (get const->name src-const))]
+                          {:cls      cls-name
+                           :phase    (or src-name "")
+                           :selector sel
+                           :has-guard? (boolean (:guard stmt))
+                           :wildcard? (nil? src-const)})))
+                    (:body m))))))))
+
+(defn- emit-restart-menu-table
+  "S1b 2026-11-29 — emit the per-class restart-menu metadata as a
+   flat static C array of `_cxc_rrm_entry` tuples. Keyed on the full
+   mangled class name so `NSStringFromClass([atom class])` matches
+   directly. Wildcard-source arms land with `phase=\"\"` and
+   `wildcard=1`; the REPL `restarts` op surfaces both so a client can
+   tell a universally-open arm from a phase-specific one. Zero-cost
+   for non-REPL use — the array is read-only static data with no
+   initializer side effects."
+  [prog]
+  (let [entries (->> (:classes prog)
+                     (mapcat restart-entries-for-class)
+                     (remove nil?))
+        esc     (fn [^String s] (-> s
+                                    (str/replace "\\" "\\\\")
+                                    (str/replace "\"" "\\\"")))
+        row     (fn [e]
+                  (str "    {\"" (esc (:cls e)) "\", "
+                       "\"" (esc (:phase e)) "\", "
+                       "\"" (esc (:selector e)) "\", "
+                       (if (:has-guard? e) "1" "0") ", "
+                       (if (:wildcard? e) "1" "0") "},"))
+        rows    (str/join "\n" (map row entries))]
+    (str "// S1b 2026-11-29 — restart-menu metadata. One row per\n"
+         "// user `<phase> <: msg -> target` arm across every atom\n"
+         "// class. Consumed by _cxc_repl_op_restarts which filters\n"
+         "// on (class, phase) to render the arm menu for a live atom.\n"
+         "typedef struct {\n"
+         "    const char *cls;\n"
+         "    const char *phase;\n"
+         "    const char *selector;\n"
+         "    int has_guard;\n"
+         "    int wildcard;\n"
+         "} _cxc_rrm_entry;\n"
+         "static const _cxc_rrm_entry _cxc_rrm_table[] = {\n"
+         (if (str/blank? rows) "" (str rows "\n"))
+         "    {NULL, NULL, NULL, 0, 0}\n"
+         "};\n")))
+
 (defn- emit-implementation [cls]
   (let [init-body     (:init-body cls)
         init-params   (:init-params cls)
@@ -3287,10 +3360,14 @@
                  "")
                "    return @\"\";\n"
                "}\n"))
-        ;; REPL IPC substrate — live-atom registry + Unix-socket listener
-        ;; gated on CXC_REPL=1. Always emitted so introspection functions
-        ;; link even in non-REPL builds; the listener thread only starts
-        ;; when main() sees the env var set.
+        ;; S1b 2026-11-29 — restart-menu metadata table. Lives before
+        ;; the repl-stub so `_cxc_repl_op_restarts` (defined there)
+        ;; can walk the table at request time.
+        restart-table (emit-restart-menu-table prog)
+        ;; REPL IPC substrate — live-atom registry + Unix-socket listener.
+        ;; Always emitted so introspection functions link even in
+        ;; non-REPL builds; the listener thread only starts when main()
+        ;; sees CXC_REPL ≠ "0" (S0 default-on, 2026-11-28).
         repl-stub
         (str "// REPL substrate — live atom registry + Unix-socket listener.\n"
              "// Register / unregister are called from every atom init /\n"
@@ -3308,6 +3385,7 @@
              "#include <pthread.h>\n"
              "#include <errno.h>\n"
              "#include <stdatomic.h>\n"
+             "#include <objc/runtime.h>\n"
              "static NSMapTable *_cxc_atoms_live = nil;\n"
              "static NSMapTable *_cxc_atoms_full_name = nil;\n"
              "static NSLock *_cxc_atoms_lock = nil;\n"
@@ -3565,6 +3643,100 @@
              "    return [NSString stringWithFormat:\n"
              "            @\"error:swap_batch:rc=%d\", rc];\n"
              "}\n"
+             ;; S1a 2026-11-29 — inspect walks the class's direct
+             ;; ivar list and reads each via KVC on the atom's queue
+             ;; so the read observes a committed state. One
+             ;; round-trip replaces an N-call `read` loop. Inherited
+             ;; ivars (from CxcAtom base) are not surfaced yet;
+             ;; S1 follow-on can walk the superclass chain if
+             ;; needed. Errors on individual ivars surface in the
+             ;; result map so one broken accessor does not take
+             ;; down the whole snapshot.
+             "static NSString *_cxc_repl_op_inspect(NSArray<NSString *> *parts) {\n"
+             "    if (parts.count < 1) return @\"error:inspect-needs-atom-id\";\n"
+             "    id atom = _cxc_repl_lookup_atom(parts[0]);\n"
+             "    if (atom == nil) return @\"error:no-such-atom\";\n"
+             "    Class c = [atom class];\n"
+             "    unsigned int cnt = 0;\n"
+             "    Ivar *ivars = class_copyIvarList(c, &cnt);\n"
+             "    NSMutableDictionary *out = [NSMutableDictionary dictionary];\n"
+             "    dispatch_sync(dispatch_get_main_queue(), ^{\n"
+             "        for (unsigned int i = 0; i < cnt; i++) {\n"
+             "            const char *name_c = ivar_getName(ivars[i]);\n"
+             "            if (name_c == NULL) continue;\n"
+             "            NSString *name = [NSString stringWithUTF8String:name_c];\n"
+             "            @try {\n"
+             "                id val = [atom valueForKey:name];\n"
+             "                if (val == nil) {\n"
+             "                    out[name] = @\"nil\";\n"
+             "                } else if ([val isKindOfClass:[NSString class]]) {\n"
+             "                    out[name] = val;\n"
+             "                } else if ([val isKindOfClass:[NSNumber class]]) {\n"
+             "                    out[name] = [(NSNumber *)val stringValue];\n"
+             "                } else {\n"
+             "                    out[name] = [val description];\n"
+             "                }\n"
+             "            } @catch (NSException *e) {\n"
+             "                out[name] = [NSString stringWithFormat:@\"error:%@:%@\",\n"
+             "                              e.name, e.reason ?: @\"\"];\n"
+             "            }\n"
+             "        }\n"
+             "    });\n"
+             "    if (ivars != NULL) free(ivars);\n"
+             "    NSData *d = [NSJSONSerialization dataWithJSONObject:out\n"
+             "                                                options:0 error:nil];\n"
+             "    if (!d) return @\"error:inspect:json-fail\";\n"
+             "    return [[NSString alloc] initWithData:d\n"
+             "                                 encoding:NSUTF8StringEncoding];\n"
+             "}\n"
+             ;; S1c 2026-11-29 — restarts walks the static
+             ;; `_cxc_rrm_table` emitted by S1b for entries whose
+             ;; `cls` matches the atom's ObjC class and whose
+             ;; `phase` matches the atom's current phase. Wildcard
+             ;; entries (phase="") match any phase. Returns a JSON
+             ;; array of `{selector, has_guard, wildcard}`. Guard
+             ;; evaluation stays out of scope here (S4 territory);
+             ;; `has_guard` surfaces authoring intent so the client
+             ;; can filter or display accordingly. Table + typedef
+             ;; are emitted in `restart-table` which precedes the
+             ;; repl-stub in the top-level concat, so no forward
+             ;; declaration is needed here.
+             "static NSString *_cxc_repl_op_restarts(NSArray<NSString *> *parts) {\n"
+             "    if (parts.count < 1) return @\"error:restarts-needs-atom-id\";\n"
+             "    id atom = _cxc_repl_lookup_atom(parts[0]);\n"
+             "    if (atom == nil) return @\"error:no-such-atom\";\n"
+             "    __block NSString *cls_name = nil;\n"
+             "    __block NSString *phase_name = nil;\n"
+             "    dispatch_sync(dispatch_get_main_queue(), ^{\n"
+             "        cls_name = NSStringFromClass([atom class]);\n"
+             "        @try {\n"
+             "            id p = [atom valueForKey:@\"phase\"];\n"
+             "            if ([p isKindOfClass:[NSString class]]) phase_name = p;\n"
+             "            else if (p != nil) phase_name = [p description];\n"
+             "        } @catch (NSException *e) { /* phase_name stays nil */ }\n"
+             "    });\n"
+             "    if (cls_name == nil) return @\"error:restarts:no-class\";\n"
+             "    if (phase_name == nil) phase_name = @\"\";\n"
+             "    const char *cls_c = [cls_name UTF8String];\n"
+             "    const char *phase_c = [phase_name UTF8String];\n"
+             "    NSMutableArray *out = [NSMutableArray array];\n"
+             "    for (const _cxc_rrm_entry *e = _cxc_rrm_table;\n"
+             "         e->cls != NULL; e++) {\n"
+             "        if (strcmp(e->cls, cls_c) != 0) continue;\n"
+             "        if (e->phase[0] != '\\0' &&\n"
+             "            strcmp(e->phase, phase_c) != 0) continue;\n"
+             "        [out addObject:@{\n"
+             "            @\"selector\": [NSString stringWithUTF8String:e->selector],\n"
+             "            @\"has_guard\": (e->has_guard ? @YES : @NO),\n"
+             "            @\"wildcard\": (e->wildcard ? @YES : @NO)\n"
+             "        }];\n"
+             "    }\n"
+             "    NSData *d = [NSJSONSerialization dataWithJSONObject:out\n"
+             "                                                options:0 error:nil];\n"
+             "    if (!d) return @\"error:restarts:json-fail\";\n"
+             "    return [[NSString alloc] initWithData:d\n"
+             "                                 encoding:NSUTF8StringEncoding];\n"
+             "}\n"
              "static NSString *_cxc_repl_handle(NSString *line) {\n"
              "    NSString *trimmed = [line stringByTrimmingCharactersInSet:\n"
              "        [NSCharacterSet whitespaceAndNewlineCharacterSet]];\n"
@@ -3581,6 +3753,8 @@
              "    if ([op isEqualToString:@\"chaos\"]) return _cxc_repl_op_chaos(args);\n"
              "    if ([op isEqualToString:@\"swap\"])  return _cxc_repl_op_swap(args);\n"
              "    if ([op isEqualToString:@\"swap_batch\"]) return _cxc_repl_op_swap_batch(args);\n"
+             "    if ([op isEqualToString:@\"inspect\"]) return _cxc_repl_op_inspect(args);\n"
+             "    if ([op isEqualToString:@\"restarts\"]) return _cxc_repl_op_restarts(args);\n"
              "    return [NSString stringWithFormat:@\"error:unknown-op:%@\", op];\n"
              "}\n"
              "static void _cxc_repl_cleanup(void) {\n"
@@ -3974,6 +4148,7 @@
                                   includes
                                   foreign-externs
                                   reflection-table
+                                  restart-table
                                   repl-stub
                                   cxc-nil-sentinels
                                   helpers
