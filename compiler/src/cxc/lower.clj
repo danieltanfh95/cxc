@@ -3001,7 +3001,8 @@
 ;; Expression lowering (ctx-threaded)
 ;; ---------------------------------------------------------------------------
 
-(declare lower-expr lower-stmt lower-body-stmts lower-list-literal-init)
+(declare lower-expr lower-stmt lower-body-stmts
+         lower-list-literal-init lower-set-literal-init)
 
 (defn- elaborate-cond
   "hickey-cycle-275 (2026-11-20) — one validated-boolean path for every
@@ -8106,12 +8107,23 @@
         ;; and the field-default path (L8525). mapgen (micro-rts-roguelite)
         ;; 2026-10-21 flagged this. The staging commit still goes through
         ;; the common `primary` assign below.
+        ;;
+        ;; hickey-cycle-314 (2026-11-30, D1): extend to empty List and to
+        ;; empty/non-empty Set. `(seq ...)` filter dropped — empty literals
+        ;; take the field-type context the same way; `lower-{list,set}-
+        ;; literal-init` box an empty items vec into `@[]` cleanly.
         list-staged? (and (map? rhs-expr) (= :list (:node rhs-expr))
-                          f-info (field-is-list-of? f-info)
-                          (seq (:items rhs-expr)))
-        rhs-tk        (if list-staged?
+                          f-info (field-is-list-of? f-info))
+        set-staged?  (and (map? rhs-expr) (= :list (:node rhs-expr))
+                          f-info (field-is-set-of? f-info))
+        rhs-tk        (cond
+                        list-staged?
                         {:atom (list-container-class-name
                                  (field-list-element-name f-info))}
+                        set-staged?
+                        {:atom (str "_Cxc_SetOf"
+                                    (field-set-element-name f-info))}
+                        :else
                         (infer-type rhs-expr ctx))
         rhs-nil?      (= :nil rhs-tk)
         rhs-opt?      (optional-tk? rhs-tk)
@@ -8154,12 +8166,20 @@
                        ", cannot stage " (type-kw->cxc-name-str rhs-tk)
                        " value.")
                   update))))
-        lowered       (if list-staged?
+        lowered       (cond
+                        list-staged?
                         (:rhs (lower-list-literal-init
                                 f-info
                                 (field-list-element-name f-info)
                                 (:items rhs-expr)
                                 ctx))
+                        set-staged?
+                        (:rhs (lower-set-literal-init
+                                f-info
+                                (field-set-element-name f-info)
+                                (:items rhs-expr)
+                                ctx))
+                        :else
                         (lower-expr rhs-expr ctx))
         value-nonnil? (and (:nonnil? f-info)
                            (not (:optional? f-info))
