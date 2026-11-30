@@ -89,7 +89,7 @@ Skills for both humans and agents:
 
 ## Devtooling across edit, compile, run
 
-Most languages collapse two of these phases. Smalltalk and Lisp collapse edit and run into the image. Rust, C++, and Go collapse compile and run into the binary. TypeScript and Python collapse edit and compile. cxc keeps all three distinct, with one artefact each:
+`cxc` is meant to help humans read code better, especially since humans need to read code to communicate effectively between human-agents. Programming languages tend to ignore the reality of how code is actually produced. Here, we make it explicit that `cxc` assists you every step of the way, during editing, compiling and running it, by creating explicit artefacts and allowing these artefacts to communicate and feed into each other.
 
 ```
                      edit-time          │  compile-time       │  run-time
@@ -100,22 +100,7 @@ Most languages collapse two of these phases. Smalltalk and Lisp collapse edit an
  artefact            .cxc source        │  binary + sidecar   │  trace
 ```
 
-That split keeps edit-time thin on purpose. cxc has no LSP, no completion plugin, no jump-to-def. The run→edit backflow carries the slack. The trace is the runtime artefact (not an image, not a core dump), and the REPL socket reads its frontier and appends to it:
-
-```
-  REPL op surface
-  ───────────────
-  query(trace-frontier)    atoms  read  inspect  restarts  last_error
-  append(trace, event)     send  send-typed  restart  chaos
-                           swap  swap_batch  redef
-  trace-recording ctrl     set_pause_on_raise  pause  resume
-  shape (edit-time,        doc  browse  reflection  eval
-   from sidecar)
-```
-
-Pause-on-raise is the move that makes the backflow worth having. Exceptions used to vaporise the atom and take its state with them. With `set_pause_on_raise 1`, the F48 catch stashes the pre-raise snapshot, suspends the atom's own_queue, and hands the REPL a coherent state to inspect, redef, and resume. No debugger, no stepper, no breakpoint machinery. The atom does not die.
-
-Three backchannels now feed edit-time without an editor plugin:
+`cxc` is meant to be easy to read and write even without the LSP, and any information you need to update editing can be captured during runtime through the REPL (allowing for direct and micro-level inspection of data flows) and the trace viewer (for macro level structural decisions).
 
 ```
         source             binary           live process
@@ -141,8 +126,6 @@ Three backchannels now feed edit-time without an editor plugin:
              (atoms, read, inspect, eval,
               last_error, pause-on-raise, redef)
 ```
-
-An LSP on cxc is additive, not table stakes. Shape powers the usual LSP surface (jump-to-def, completion, hover-for-type). Trace adds a second surface: hover-for-recent-values on a field, which-arms-fired-last-run on a transition, untested-paths overlays from `cxc coverage`. One editor plugin, two live inputs.
 
 ## Where things live
 
