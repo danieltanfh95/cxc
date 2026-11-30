@@ -49,6 +49,7 @@
   (io/file (or (System/getenv "CXC_CACHE_DIR") ".cxc-cache")))
 (def ^:private cache-bin-dir  (io/file cache-root "bin"))
 (def ^:private cache-last-dir (io/file cache-root "last"))
+(def ^:private cache-pch-dir  (io/file cache-root "pch"))
 
 (def ^:private sha256-hex hash/sha256-hex)
 
@@ -235,6 +236,85 @@
      :foundation-args (target/clang-args spec)
      :shim-inputs     []}))
 
+;; R3 2026-11-30 — precompiled-header support, macOS-only.  Every
+;; cxc-emitted .m starts with the same eight system `#import`s:
+;;   Foundation.h / objc/message.h / crt_externs.h /
+;;   CommonCrypto/CommonDigest.h / stdlib.h / errno.h /
+;;   libkern/OSByteOrder.h / string.h
+;; Parsing those headers costs ~150ms per clang invocation on the
+;; counter bench.  Compiling them once to a `.pch` and passing
+;; `-include-pch` skips the reparse.  Gated behind `CXC_USE_PCH=1`
+;; while we gather suite-level data; once validated, flip the default.
+(def ^:private pch-header-text
+  "#import <Foundation/Foundation.h>
+#import <objc/message.h>
+#import <crt_externs.h>
+#import <CommonCrypto/CommonDigest.h>
+#import <stdlib.h>
+#import <errno.h>
+#import <libkern/OSByteOrder.h>
+#import <string.h>
+")
+
+(defn- pch-key
+  "SHA for the PCH artifact.  Keyed on: header text, clang launch
+   prefix (xcrun -sdk ... vs plain clang), foundation args (triple,
+   framework flags).  SDK/xcrun resolve the sysroot at build time, so
+   a clang/SDK upgrade invalidates via `clang --version` + sysroot
+   path, which changes via the clang-prefix argv but NOT via our
+   hash directly.  Acceptable for prototype."
+  [{:keys [prefix foundation-args]}]
+  (sha256-hex (str pch-header-text
+                   "\n;; CLANG_PREFIX="  (pr-str (vec prefix))
+                   "\n;; CLANG_ARGS="    (pr-str (vec foundation-args)))))
+
+(defn- pch-build-args
+  "Filter foundation-args down to what clang's PCH-build step accepts.
+   `-framework X` is a linker flag and triggers `cannot specify -o
+   when generating multiple output files` on the header-compile step
+   (clang treats the framework as an extra output).  Keep triple
+   flags (`-target X`), drop every `-framework <name>` pair."
+  [foundation-args]
+  (loop [out [] args foundation-args]
+    (cond
+      (empty? args) out
+      (= "-framework" (first args)) (recur out (drop 2 args))
+      :else (recur (conj out (first args)) (rest args)))))
+
+(defn- ensure-pch!
+  "Build the PCH if missing, return its absolute path.  Linux
+   (GNUstep) path is out of scope for R3 — returns nil, caller
+   falls back to the unaccelerated clang invocation."
+  [invocation]
+  (when-not (host-is-linux?)
+    (let [sha      (pch-key invocation)
+          pch-file (io/file cache-pch-dir (str sha ".pch"))]
+      (when-not (.exists pch-file)
+        (.mkdirs ^java.io.File cache-pch-dir)
+        (let [h-file (io/file cache-pch-dir (str sha ".h"))]
+          (spit h-file pch-header-text)
+          (let [{:keys [exit err]}
+                (apply shell/sh
+                       (into (conj (vec (:prefix invocation))
+                                   "-x" "objective-c-header" "-fobjc-arc")
+                             (concat (pch-build-args (:foundation-args invocation))
+                                     [(.getPath h-file)
+                                      "-o" (.getPath pch-file)])))]
+            (when-not (zero? exit)
+              (.delete pch-file)
+              (eprintln "R3 PCH build failed, falling back:" err)))))
+      (when (.exists pch-file) (.getPath pch-file)))))
+
+(defn- pch-include-args
+  "clang argv tokens to apply the PCH.  Empty vec when PCH is off
+   (env `CXC_USE_PCH` unset or Linux host)."
+  [invocation]
+  (if (= "1" (System/getenv "CXC_USE_PCH"))
+    (if-let [pch (ensure-pch! invocation)]
+      ["-include-pch" pch]
+      [])
+    []))
+
 (defn- hash-file-content
   "Return `\"<path>:<sha>\"` for an existing file; `\"<path>:MISSING\"`
    if absent. Missing shim files are themselves cache-key input — a
@@ -255,13 +335,15 @@
    same as changing compiler versions."
   [{:keys [m-src single-queue? trace? target
            clang-prefix clang-foundation-args
-           extra-sources shim-inputs]}]
+           extra-sources shim-inputs pch-args]}]
   (str m-src
        "\n;; CXC_SINGLE_MAIN_QUEUE=" (if single-queue? "1" "0")
        "\n;; CXC_TRACE="             (if trace? "1" "0")
        "\n;; CXC_TARGET="            (clojure.core/name target)
        "\n;; CLANG_PREFIX="          (pr-str (vec clang-prefix))
        "\n;; CLANG_ARGS="            (pr-str (vec clang-foundation-args))
+       (when (seq pch-args)
+         (str "\n;; PCH_ARGS="       (pr-str (vec pch-args))))
        (apply str (for [p extra-sources]
                     (str "\n;; EXTRA=" (hash-file-content p))))
        (apply str (for [p shim-inputs]
@@ -321,6 +403,7 @@
         ;; Single source of truth for the clang launch — cache key and
         ;; shell/sh both consume this map.
         invocation (clang-invocation spec)
+        pch-args   (pch-include-args invocation)
         cxc-mq   (if single-queue? "1" "0")
         sha      (sha256-hex
                    (cache-key-input
@@ -331,7 +414,8 @@
                       :clang-prefix          (:prefix invocation)
                       :clang-foundation-args (:foundation-args invocation)
                       :extra-sources         extra-sources
-                      :shim-inputs           (:shim-inputs invocation)}))
+                      :shim-inputs           (:shim-inputs invocation)
+                      :pch-args              pch-args}))
         cache-bin (io/file cache-bin-dir sha)
         bundle?  (= :app (:bundle-kind spec))]
     (if (.exists cache-bin)
@@ -361,6 +445,7 @@
             (apply shell/sh
                    (cond-> (into (conj (:prefix invocation) "-fobjc-arc")
                                  (:foundation-args invocation))
+                     (seq pch-args) (into pch-args)
                      :always (conj (str "-DCXC_SINGLE_MAIN_QUEUE=" cxc-mq))
                      trace? (conj "-DCXC_TRACE_ENABLED=1")
                      :always (conj "-o" (.getPath bin-file) (.getPath m-file))
