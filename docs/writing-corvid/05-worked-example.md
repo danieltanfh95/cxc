@@ -17,12 +17,15 @@ def Task:
 
 def Worker:
     use console: Console
-    buffered: List of String = []
-    processed: Int = 0
+    buffered: List of String
+    processed: Int
 
     total_processed :- processed
 
-    -> idle
+    -> init
+        buffered  => []
+        processed => 0
+    init -> idle
 
     idle <: submit(t: Task) -> idle
         |: t.kind == TaskKind.print_it
@@ -44,9 +47,11 @@ def Worker:
 
 def main:
     use console: Console
-    worker: Worker = Worker()
+    worker: Worker
 
-    -> running
+    -> init
+        worker => Worker()
+    init -> running
         |> worker.submit(t: Task(kind: TaskKind.print_it,   payload: "hello"))
         |> worker.submit(t: Task(kind: TaskKind.buffer_it,  payload: "queued-1"))
         |> worker.submit(t: Task(kind: TaskKind.buffer_it,  payload: "queued-2"))
@@ -106,18 +111,21 @@ behavior through kind + guarded dispatch.
 
 ```elixir
 def Worker:
-    buffered: List of String = []
-    processed: Int = 0
+    buffered: List of String
+    processed: Int
 
     total_processed :- processed
 
-    -> idle
+    -> init
+        buffered  => []
+        processed => 0
+    init -> idle
 ```
 
 `total_processed` exposes `processed` under a public-facing name.
 
-The `buffered: List of String = []` is a container field with a
-default of empty list. FP-only mutation applies. Reach for
+`buffered: List of String` declares the field; `-> init: buffered => []`
+stages the empty-list value. FP-only mutation applies. Reach for
 `.append`, never `.add`.
 
 ### Transitions
@@ -162,9 +170,11 @@ the container.
 ```elixir
 def main:
     use console: Console
-    worker: Worker = Worker()
+    worker: Worker
 
-    -> running
+    -> init
+        worker => Worker()
+    init -> running
         |> worker.submit(t: Task(kind: TaskKind.print_it,   payload: "hello"))
         ...
         console.write(worker.total_processed.to_string())

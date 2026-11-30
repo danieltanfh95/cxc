@@ -97,8 +97,8 @@ reference by name:
 
 ```elixir
 def Player(...):
-    _no_effect: Effect! = Effect(kind: EffectKind.none, scope: EffectScope.own_side, amount: 0)
-    _sentinel_card: Card! = Card(name: "?", on_deploy: _no_effect, ...)
+    _no_effect     :- Effect(kind: EffectKind.none, scope: EffectScope.own_side, amount: 0)
+    _sentinel_card :- Card(name: "?", on_deploy: _no_effect, ...)
 ```
 
 Every downstream reference is `_no_effect` or `_sentinel_card`. The
@@ -200,7 +200,7 @@ boundary via observations:
 
 ```elixir
 def Lane:
-    tower_hp: Int = 20
+    tower_hp : Int :- 20
 
     # Presentational: reads the raw field, formats on demand.
     tower_hp_str :- tower_hp.to_string()  # or a richer formatter
@@ -295,12 +295,18 @@ declare `count_0: Int`, `count_1: Int`, `count_2: Int`.
 
 ```elixir
 def Lane:
-    count: Int = 0
+    count: Int
+    -> init
+        count => 0
+    init -> idle
     idle <: bump -> idle
         count => count + 1
 
 def Board:
-    lanes: List of Lane = [Lane(), Lane(), Lane()]
+    lanes: List of Lane
+    -> init
+        lanes => [Lane(), Lane(), Lane()]
+    init -> idle
     idle <: bump(lane: Int!) -> idle
         |> lanes.at(lane).bump()
 ```
@@ -324,10 +330,13 @@ simplest example:
 ```elixir
 def main:
     use console: Console
-    clock: Clock = Clock(ticks: 3)
-    count: Int = 0
+    clock: Clock
+    count: Int
 
-    -> running
+    -> init
+        clock => Clock(ticks: 3)
+        count => 0
+    init -> running
 
     running <: clock.tick -> running
         count => count + 1
@@ -397,8 +406,11 @@ HttpRequest's status-class dispatch, for example).
 ```elixir
 def Counter(limit: Int!):
     use console: Console
-    n: Int = 0
-    -> counting
+    n: Int
+
+    -> init
+        n => 0
+    init -> counting
         self :> tick
 
     counting <: tick -> counting
@@ -413,8 +425,10 @@ def Counter(limit: Int!):
         :> finished
 
 def main:
-    counter: Counter = Counter(limit: 3)
-    -> running
+    counter: Counter
+    -> init
+        counter => Counter(limit: 3)
+    init -> running
 
     running <: counter.finished -> end
 ```

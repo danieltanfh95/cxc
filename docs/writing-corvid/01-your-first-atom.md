@@ -7,11 +7,14 @@ observations.
 
 ```elixir
 def Counter:
-    n: Int = 0
+    n: Int
 
     bump    :- n + 1
     doubled :- n * 2
 
+    -> init
+        n => 0
+    init -> idle
     idle <: increment -> idle
         n => n + 1
 
@@ -32,31 +35,45 @@ Prints `6`.
 `def X:` defines something. cxc infers what kind of thing
 from the shape of the body:
 
-- A body of `field: Type = default` lines → a **record** (a plain data value).
+- A body of `field : Type :- default` lines → a **record** (a plain data value).
 - A body with a `-> phase` initial transition → an **atom** (a live actor with mutable state and a mailbox).
 - A body of `case name` lines → an **enum** (a tagged variant).
 - A body of message signatures with `:-` bodies → a **protocol** (a shape any atom can satisfy).
 
 `Counter` above has a `<:` transition arm, so it's an atom. If you
-removed the transition and left `n: Int = 0`, it would be a record.
+removed the transition and left `n : Int :- 0`, it would be a record.
 
 ## Fields and defaults
 
+Records bind defaults inline with `:-`:
+
 ```text
-n: Int = 0
+n : Int :- 0
 ```
 
-A field is a name, a type, and a default. Every atom field has a default,
-and record fields are required to have one too, so `Counter()` above is
-allowed to have no arguments. For callers that need to pass a value
-without a default, use a constructor parameter.
+A record field is a name, a type, and a bound value. Every record field
+has a bound value, so `Pair()` with all defaults is a legal call.
 
-If you want the caller to pass `n`, either drop the default or use
-a constructor parameter:
+Atoms declare fields as bare `name: Type` and stage initial values in
+the initial-phase on-enter body, by convention named `init`:
+
+```elixir
+def Counter:
+    n: Int
+    -> init
+        n => 0
+    init -> idle
+```
+
+Staging reads as "the value of `n` in the next state." Any field a caller
+should supply becomes a constructor parameter:
 
 ```elixir
 def Counter(start: Int!):
-    n: Int = start
+    n: Int
+    -> init
+        n => start
+    init -> idle
 ```
 
 The `Int!` says non-nil. See [02-language-tour.md](02-language-tour.md#nullability) for the nullability discipline.
@@ -73,8 +90,8 @@ grammar separation.
   since cycle 260. The compiler hoists required `use:` slots
   ahead of defaulted header params to satisfy the §3.8.5 required-
   before-defaulted ordering.
-- **Body slots** (`field: T = default` inside the body) are mutable
-  state. Transitions write them with `=>`.
+- **Body slots** (`field: T` inside the body, staged in `-> init`)
+  are mutable state. Transitions write them with `=>`.
 
 An atom that accepts caller-supplied config and also uses caps:
 
@@ -84,9 +101,11 @@ def Service(endpoint: String! = "https://api.example.com",
     use http: HttpClient
     use log:  Console
 
-    pending: Int = 0
+    pending: Int
 
-    -> idle
+    -> init
+        pending => 0
+    init -> idle
 
     idle <: request -> idle
         pending => pending + 1
@@ -144,21 +163,25 @@ an explicit declaration:
 
 ```elixir
 def Counter:
-    n: Int = 0
-    -> idle
+    n: Int
+    -> init
+        n => 0
+    init -> idle
     idle <: increment -> idle
         n => n + 1
 ```
 
 Explicit initial phases become necessary when an atom has arms on
 multiple source phases and inference is ambiguous, or
-when the initial phase has an on-enter body:
+when the initial phase has an on-enter body beyond initial field
+staging:
 
 ```elixir
 def Counter:
-    n: Int = 0
-    -> idle
+    n: Int
+    -> init
         n => 100
+    init -> idle
     idle <: increment -> idle
         n => n + 1
 ```

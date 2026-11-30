@@ -59,16 +59,16 @@ Design memo: [docs/decisions/hickey-cycle-309-nil-propagation-plan.md](../decisi
 
 ## Records
 
-Plain value types. Field defaults are required.
+Plain value types. Every field binds its default inline with `:-`.
 
 ```elixir
 def V:
-    x: Int = 0
-    y: Int = 0
+    x : Int :- 0
+    y : Int :- 0
 ```
 
 Constructor: `V()` or `V(x: 3)`. Fields not passed take their
-declared default. Methods can be defined on records via the same
+bound default. Methods can be defined on records via the same
 `name(args) :- body` syntax as atom observations.
 
 ## Atoms
@@ -77,8 +77,10 @@ Live actors. Have phases, mailboxes, transitions.
 
 ```elixir
 def Counter:
-    n: Int = 0
-    -> idle
+    n: Int
+    -> init
+        n => 0
+    init -> idle
     idle <: increment -> idle
         n => n + 1
 ```
@@ -130,9 +132,11 @@ dispatch. The wildcard is the floor:
 
 ```elixir
 def Game:
-    paused: Bool! = false
+    paused: Bool!
 
-    -> lobby
+    -> init
+        paused => false
+    init -> lobby
     -> running
     -> paused_
 
@@ -452,10 +456,10 @@ plugin names it:
 
 ```elixir
 def plugin MyLib:
-    name:    String!       = "mylib"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                          max: SemVer(2, 0, 0))
+    name    : String!       :- "mylib"
+    version : SemVer!       :- SemVer(0, 1, 0)
+    compat  : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                            max: SemVer(2, 0, 0))
     foreign "libmylib":
         symbol "do_thing" as do_thing(x: Int!) -> Int
 ```
