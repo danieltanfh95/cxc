@@ -80,28 +80,27 @@
 > headers (`data:` / `metadata:` / etc.) are historical
 > illustrations of the underlying mechanism.
 >
-> **In-flight direction (not yet ratified):**
+> **Direction ratified 2026-11-30 (hickey-cycle-314):**
 >
-> - **Field-default `field: T = value` retiring, `-> init` phase staging
-> replacing** (hickey-cycle-314, plan committed 2026-11-28). The `=`
-> glyph reads imperative to C-family readers in a message-driven atom
+> - **Field-default `=` retired across every slot, replaced by two glyphs
+> whose shape matches the semantics:** records and plugin manifests bind
+> defaults inline with `name : Type :- value`; atom fields declare bare
+> `name: Type` and stage initial values inside the initial-phase on-enter
+> body, conventionally named `-> init` with chain `init -> <next>`. The
+> `=` glyph reads imperative to C-family readers in a message-driven
 > model where state only changes through `<: msg -> phase` with `=>`.
 > Atoms are coalgebra of codata; the honest construction form is a
-> dedicated `-> init` on-enter that stages seed values then hops to
-> the first user-visible phase. Field declarations become schema-only
-> (`field: T`). Records keep `= default` for genuine data-schema
-> defaults. Parser blockers cataloged in the decision doc:
-> parameterized-atom constructor auto-inclusion of bare field decls,
-> empty / non-empty collection literal `=>` staging lowering gaps.
-> See [../../docs/decisions/hickey-cycle-314-no-equals-no-let-plan.md](../decisions/hickey-cycle-314-no-equals-no-let-plan.md).
-> - **Statement-position `let x: T = expr` retiring** (hickey-cycle-314).
-> Atoms are declarative state machines — fields, observations, message
-> args, and recovery-pattern destructures are the four homes for every
-> named value. Local scratch has no home. Migration recipes in the
-> authoring skill at `.claude/skills/cxc/references/authoring.md`.
-> Pattern-position `let` inside `or <ErrType>(field: let name):`
-> recovery stays pending separate user review (parse.clj:555-580 has
-> explicit design rationale for retaining it).
+> dedicated `-> init` that stages seed values then hops to the first
+> user-visible phase. Records are codata too but with a single value
+> state, so the bound-immutable glyph `:-` applies there and in observation
+> bodies uniformly. Ctor-param defaults in atom signatures remain on
+> `=` (that position is not a field body). See
+> [../../docs/decisions/hickey-cycle-314-no-equals-no-let-plan.md](../decisions/hickey-cycle-314-no-equals-no-let-plan.md).
+> - **Pattern-position `let` retired** (hickey-cycle-314 D7). Recovery
+> destructures accept bare patterns without the `let` prefix.
+> Statement-position `let x: T = expr` inside `then:` bodies remains
+> pending a follow-up decision; migration recipes in the authoring
+> skill at `.claude/skills/cxc/references/authoring.md`.
 
 **Name.** cxc, pronounced letter-by-letter, reads as **channels-C**, positioned in the naming lineage of **objc** (objective-C). Just as objc added object-orientation on top of C, cxc adds channels / CSP / the atom substrate on top of the C-family systems lineage. The name IS a positioning claim: cxc is what a modern Swift/ObjC-ecosystem developer reaches for when they want the substrate that objc→Swift didn't deliver.
 
@@ -1602,7 +1601,7 @@ When a piece of state has its own lifecycle, phases, transitions, potential for 
 
 ```elixir
 def Player:
-    action: ActionMachine = nil    # sub-atom slot; nil = no action running
+    action: ActionMachine          # sub-atom slot; starts nil (no action running)
     
     alive <: cast_fireball
     -> alive
@@ -1794,11 +1793,16 @@ Under cxc's actor substrate, all external interaction with an atom is one of two
 ```elixir
 def Player:
     use console: Console
-    hp: Int = 100
-    max_hp: Int = 100
+    hp: Int
+    max_hp: Int
 
     hp_display :- format(hp)                        # observable — zero-arg
     healed_by(amt: Int) :- min(hp + amt, max_hp)    # observable — parametric
+
+    -> init
+        hp     => 100
+        max_hp => 100
+    init -> alive
 
     * <: log(msg: String) -> self                      # message handler (side-effect)
         console.write(msg.to_string())
@@ -1953,8 +1957,8 @@ def debounce(duration: Duration):
     use:
         clock: Clock                          # shape-only: inherit from parent env, must conform Clock
     
-    pending: Any     = nil
-    fire_at: Instant = nil                # deadline for next fire
+    pending: Any                          # starts nil
+    fire_at: Instant                      # deadline for next fire; starts nil
     
     # Idle input starts the wait
     idle <: input(event: Any)
@@ -2075,7 +2079,7 @@ Same mechanism as top-level runtime bootstrap. Different scope. Sandboxes, plugi
 ```elixir
 def File(path: Path):                            # constructor param — implicitly a field
     use plugin: Plugin                           # FFI capability; resolves against std.fs
-    handle: NativeHandle = nil                   # only meaningful while `opened`; nil otherwise
+    handle: NativeHandle                         # only meaningful while `opened`; starts nil
     
     # Compound-level: request to open (async command from consumer).
     unopened <: open
@@ -2168,10 +2172,10 @@ Native symbol declarations live in each plugin's own `def plugin:` body (see §7
 # std/fs/darwin.cxc  (path = module name, F73)  — first-party plugin
 
 def plugin:
-    name:    String!       = "std.fs"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                          max: SemVer(2, 0, 0))
+    name    : String!       :- "std.fs"
+    version : SemVer!       :- SemVer(0, 1, 0)
+    compat  : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                            max: SemVer(2, 0, 0))
 
     foreign "libc":
         symbol "open":  (CString, Int32, Int32) -> Int32
@@ -2192,8 +2196,8 @@ def PosixFs:
     # v1.1 handle-based `open` (returns a File atom whose phases signal
     # completion — atom-lifecycle model per D1 2026-09-07):
     open(path: Path) :- File
-        cpath: CString = path.to_cstring()
-        fd:    Int32   = native_open(cpath, O_RDWR, 0)
+        let cpath: CString = path.to_cstring()
+        let fd:    Int32   = native_open(cpath, O_RDWR, 0)
         ||: fd < 0 : raise IOError(reason: "open failed", path: path, err_code: current_errno())
         ||: else   : File(path: path, handle: NativeHandle(fd))
 
@@ -2606,10 +2610,10 @@ The prelude is target-agnostic. Per-target implementation lives in per-plugin pe
 # raw/plugin-drafts/std/array/darwin.cxc  (excerpt)
 
 def plugin:
-    name:    String!       = "std.array"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                          max: SemVer(2, 0, 0))
+    name    : String!       :- "std.array"
+    version : SemVer!       :- SemVer(0, 1, 0)
+    compat  : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                            max: SemVer(2, 0, 0))
 
     foreign "Foundation":
         type "NSArray"
@@ -2642,10 +2646,10 @@ WallClock implements the `Clock` capability shape on Darwin. It uses two outboun
 # std/clock/darwin.cxc  (path = module name, F73)  — first-party plugin
 
 def plugin:
-    name:    String!       = "std.clock"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                          max: SemVer(2, 0, 0))
+    name    : String!       :- "std.clock"
+    version : SemVer!       :- SemVer(0, 1, 0)
+    compat  : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                            max: SemVer(2, 0, 0))
 
     foreign "libc":
         symbol "clock_gettime": () -> Instant
@@ -2660,19 +2664,23 @@ def WallClock:
     use plugin: Plugin                                  # sole FFI capability at v1.0 (R11)
 
     # Typed handles from this plugin's own foreign surface (compile-time resolved).
-    native_now:      () -> Instant           = plugin.get("clock_gettime")
-    native_schedule: (Instant, Int) -> Unit  = plugin.get("cxc_schedule_timer")
-    timer_callbacks: Stream of Int           = plugin.get("cxc_schedule_timer_callback")
+    native_now      : () -> Instant           :- plugin.get("clock_gettime")
+    native_schedule : (Instant, Int) -> Unit  :- plugin.get("cxc_schedule_timer")
+    timer_callbacks : Stream of Int           :- plugin.get("cxc_schedule_timer_callback")
 
-    pending:  Map of (Int, Handler)! = {}
-    next_id:  Int!                   = 0
+    pending:  Map of (Int, Handler)!
+    next_id:  Int!
+
+    -> init
+        pending => {}
+        next_id => 0
 
     now :- Instant
         native_now()
 
     self <: after(duration: Duration, sink: FireSink)
     -> self
-        id: Int = next_id
+        let id: Int = next_id
         pending => pending + {id: sink}
         next_id => next_id + 1
         native_schedule(now + duration, id)
@@ -3003,7 +3011,7 @@ cxc picks a machine-instruction representation for each numeric field from its *
 `Any` represents a value whose concrete type is not known at compile time. Method calls on `Any` are dispatched through the runtime:
 
 ```elixir
-x: Any = some_dynamic_source()
+let x: Any = some_dynamic_source()
 x.method()   # dispatched via runtime; fails at runtime if no matching method
 ```
 
@@ -3190,9 +3198,11 @@ cxc does not support nested type declarations. All user-defined types (agent def
 def FrameCollector:
     delegate: FrameCollectorDelegate
     current_event: FrameCollectorEvent
-    state: FrameCollectorState = .idle
+    state: FrameCollectorState
 
-    -> idle
+    -> init
+        state => .idle
+    init -> idle
     idle <: begin -> receiving
         ...
 
@@ -3491,7 +3501,10 @@ Classes and structs can carry class-level contracts via `|:` propositions, predi
 def Connection:
     endpoint: URL
     socket: Socket                         # agent-shape, nil-allowed by default
-    connection_state: ConnectionState = .closed
+    connection_state: ConnectionState
+
+    -> init
+        connection_state => .closed
 
     |: connection_state == .opened implies socket != nil
     |: connection_state == .closed implies socket == nil
@@ -4023,22 +4036,27 @@ def MyError:
     msg: String
 
 def R:
-    n: Int! = 0
+    n: Int!
     |: n < 3 as MyError(msg: "boom")     # invariant violation raises MyError
 
-    -> running
+    -> init
+        n => 0
+    init -> running
 
     running <: pulse -> running
         n => n + 1
 
 def main:
     use console: Console
-    r: R = R()
-    -> running
+    r: R
+
+    -> init
+        r => R()
+    init -> running
         |> r.pulse()
         |> r.pulse()
         |> r.pulse()                  # invariant fires here, raises MyError
-        or MyError(msg: let m):       # recovery arm binds the raised record's field
+        or MyError(msg: m):           # recovery arm binds the raised record's field
             console.write(m.to_string())                  # prints "boom"
 ```
 
@@ -4320,14 +4338,17 @@ def Duration:
     class function milliseconds(n: Int) -> Duration: ...
 
 sleep(.seconds(3))                            # inferred: Duration parameter of sleep
-timeout: Duration = .milliseconds(500)        # inferred: field type
+let timeout: Duration = .milliseconds(500)    # inferred: field type
 ```
 
 **`Self.` shorthand inside a def body.** Inside a def's methods, `.name` at any position where `Self` is the inferred type resolves to `Self.name`. This falls out of the general rule.
 
 ```elixir
 def Order:
-    status: OrderStatus = .pending      # inferred: OrderStatus, the field type
+    status: OrderStatus
+
+    -> init
+        status => .pending              # inferred: OrderStatus, the field type
 
     function submit(self):
         self.status = .submitted            # inferred: OrderStatus, the field type
@@ -4364,8 +4385,8 @@ The fallback arm has two interchangeable forms:
 - **`||: else : <body>`** — the prior form. Retained for backward compatibility; a chain may use either but not both.
 
 ```elixir
-port: Int = ||: is_tls : 443
-            |?: 80
+let port: Int = ||: is_tls : 443
+                |?: 80
 
 max_size = ||: payload_length > threshold : 2 * threshold
            |?: payload_length
@@ -4395,9 +4416,9 @@ category = ||: code < 400 : "success"
 A block (`do:` in expression position, or an implicit block inside another expression) evaluates to the value of its final expression:
 
 ```text
-payload: Bytes = do:
-    header = read_header()
-    body = read_body(header.length)
+let payload: Bytes = do:
+    let header = read_header()
+    let body   = read_body(header.length)
     Bytes.concat(header, body)     # block's value
 ```
 
@@ -5027,10 +5048,10 @@ Compiled at construction time. cxc's regex flavor is PCRE2-adjacent, features sp
 
 ```elixir
 def RegexOptions:
-    case_insensitive: Bool = false
-    multiline: Bool = false                  # `^` / `$` match line boundaries, not source boundaries
-    dot_matches_newline: Bool = false        # `.` matches newlines
-    extended: Bool = false                   # allow whitespace + comments in pattern source
+    case_insensitive    : Bool :- false
+    multiline           : Bool :- false      # `^` / `$` match line boundaries, not source boundaries
+    dot_matches_newline : Bool :- false      # `.` matches newlines
+    extended            : Bool :- false      # allow whitespace + comments in pattern source
 ```
 
 Default constructor `Regex(source)` uses `RegexOptions()` (all false). Options-taking constructor: `Regex(source, options: RegexOptions(case_insensitive: true))`.
@@ -5646,7 +5667,7 @@ section class Channel:
     composition_mode: nested
     
     subscribers: [Subscriber] = []
-    active: Bool = false
+    active : Bool :- false
     
     |: subscribers.count >= 0
     |: active == false implies subscribers.is_empty()
@@ -5741,8 +5762,8 @@ A single header may name multiple sections separated by whitespace:
 ```elixir
 def HttpClient:
     compile_time immutable:
-        DEFAULT_TIMEOUT_MS: Int = 30000
-        MAX_RETRIES: Int = 3
+        DEFAULT_TIMEOUT_MS : Int :- 30000
+        MAX_RETRIES        : Int :- 3
 ```
 
 The header composes `Compile_time` and `Immutable`. Each contributes its configuration to the enclosed fields. Order is not semantically meaningful, `compile_time immutable:` means the same as `immutable compile_time:`.
@@ -5760,7 +5781,7 @@ def UserPreferences:
     channel:
         persistent:
             mutable:
-                theme: Theme = .light
+                theme : Theme :- .light
 ```
 
 Setter execution order when `preferences.theme = .dark`:
@@ -5785,7 +5806,7 @@ def UserPreferences:
     channel:
         persistent:
             mutable:                    # inline composition — properties of the field
-                theme: Theme = .light
+                theme : Theme :- .light
 ```
 
 The outer nested sections handle wrapping. The inline composition handles the field's descriptive properties. Reader parses it as: `theme` is a public, mutable field, wrapped by persistent behavior, wrapped by channel behavior.
@@ -5801,8 +5822,8 @@ def UserPreferences:
     channel:
         persistent:
             mutable:
-                theme: Theme = .light
-                language: String = "en"
+                theme    : Theme  :- .light
+                language : String :- "en"
     
     channel:
         mutable:
@@ -5930,7 +5951,7 @@ The built-in section vocabulary is organized into three tiers:
 ```elixir
 def RequestCounter:
     compile_time mutable:
-        total_requests: Int = 0
+        total_requests : Int :- 0
 ```
 
 The primitive-and-alias model matches how programmers already read declarations: `public static final int MAX = 100` in Java is characteristic composition of orthogonal properties (visibility, storage, mutability). cxc makes that composition uniform across the language's section vocabulary, visibility is `expose`, storage is `runtime`/`compile_time`, mutability is `mutable`/`immutable`.
@@ -6008,7 +6029,7 @@ def Order:
         cached_total: Money
     
     static:                    # compile_time immutable, internal
-        MAX_ITEMS: Int = 100
+        MAX_ITEMS : Int :- 100
     
     expose methods:
         function ship(self) -> ShipOutcome: ...
@@ -6082,8 +6103,8 @@ def Circle:
     radius: Float
     
     computed:
-        area: Float = 3.14159 * self.radius ** 2
-        circumference: Float = 2 * 3.14159 * self.radius
+        area          : Float :- 3.14159 * self.radius ** 2
+        circumference : Float :- 2 * 3.14159 * self.radius
 ```
 
 Computed fields recompute on every access. Users who want caching wrap with a library `Cache` section or memoize manually.
@@ -7176,27 +7197,27 @@ At link time, metadata artifacts are loaded as data segments into the compiled b
 
 ```bash
 # Class lookup
-cls: Class = OrderProcessor.class_metadata
-cls_by_name: Class = Class.by_qualified_name("com.example.orders.OrderProcessor")
-all_classes_conforming: [Class] = Class.all_conforming_to(OrderProcessor.protocol_metadata)
+let cls:                     Class    = OrderProcessor.class_metadata
+let cls_by_name:             Class    = Class.by_qualified_name("com.example.orders.OrderProcessor")
+let all_classes_conforming:  [Class]  = Class.all_conforming_to(OrderProcessor.protocol_metadata)
 
 # Class structure
-sections: [SectionMeta] = cls.sections()
-data_fields: [FieldSpec] = cls.section("data").fields()
-methods: [MethodMeta] = cls.methods()
-invariants: [Invariant] = cls.invariants()
+let sections:      [SectionMeta] = cls.sections()
+let data_fields:   [FieldSpec]   = cls.section("data").fields()
+let methods:       [MethodMeta]  = cls.methods()
+let invariants:    [Invariant]   = cls.invariants()
 
 # Section instance access on a specific class instance
-channel_instance: SectionInstance = instance.sections.channel
-channel_methods: [MethodMeta] = channel_instance.available_methods()
+let channel_instance: SectionInstance = instance.sections.channel
+let channel_methods:  [MethodMeta]    = channel_instance.available_methods()
 
 # Method invocation via metadata
-method_meta: MethodMeta = cls.method_named("process")
-result: Any = method_meta.invoke(instance, [order])
+let method_meta: MethodMeta = cls.method_named("process")
+let result:      Any        = method_meta.invoke(instance, [order])
 
 # Contract introspection
-conformed: [Protocol] = cls.conformed_protocols()
-protocol_methods: [MethodMeta] = protocol.required_methods()
+let conformed:        [Protocol]   = cls.conformed_protocols()
+let protocol_methods: [MethodMeta] = protocol.required_methods()
 ```
 
 **Key property:** libobjc2 does not generate class structure at runtime. It exposes structure that was baked in at compile time (possibly in a different module, loaded from a different object file). Queries lookup structure. They never create it.
@@ -7515,12 +7536,12 @@ message  = "Connecting to ${Config.lookup(\"database.url\")}"
 ```bash
 # v1.0 — role is a plain field, kind is body-shape-inferred:
 def Player:
-    role: EcsRole! = EcsRole.entity
-    position: Vec3
-    velocity: Vec3
+    role     : EcsRole! :- EcsRole.entity
+    position : Vec3
+    velocity : Vec3
 
 def Physics:
-    role: EcsRole! = EcsRole.system
+    role : EcsRole! :- EcsRole.system
     step(dt: Duration): ...
 ```
 
@@ -7551,7 +7572,7 @@ from com.example import orders
 
 # Constants live in a `def` record (see §7.1):
 def Config:
-    MAX_CONN: Int! = 1024
+    MAX_CONN : Int! :- 1024
 ```
 
 Use sites:
@@ -7644,7 +7665,11 @@ Non-escape is structural: arrow lambdas are legal only as argument expressions t
 ```elixir
 def Handler:
     use console: Console
-    on_ready: Block = () => console.write("ready")
+    on_ready: Block
+
+    -> init
+        on_ready => () => console.write("ready")
+    init -> ready
 
     ready <: fire() -> ready
         self.on_ready()
@@ -7769,7 +7794,7 @@ def UserList(Collection):
         count: 0        # matches protocol; explicit for clarity
         # is_empty: not declared → inherits protocol's `true`
 
-users: UserList = maybe_get_users()   # may be nil
+let users: UserList = maybe_get_users()   # may be nil
 
 n = users.count()        # nil → class on_nil returns 0. type: Int
 empty = users.is_empty() # nil → protocol on_nil returns true. type: Bool
@@ -7843,8 +7868,8 @@ Users can declare an explicit `constructor` in a `methods:` section to override 
 
 **"Modification" pattern:**
 ```text
-p1: Vec2 = Vec2(x: 1.0, y: 2.0)
-p2: Vec2 = p1.with(x: 5.0)     # new Vec2, p1 unchanged
+let p1: Vec2 = Vec2(x: 1.0, y: 2.0)
+let p2: Vec2 = p1.with(x: 5.0)     # new Vec2, p1 unchanged
 ```
 
 Records may expose a `with(field: value, ...)` method (auto-generated by the compiler from the class's data fields) that returns a new instance with the specified fields replaced. This is the primary modification pattern.
@@ -8301,9 +8326,9 @@ Invoked as `oc5 hello.cxc`. No manifest required. No module declaration required
 
 ```elixir
 def Constants:
-    PROTOCOL_VERSION: UInt16! = 13
-    DEFAULT_TIMEOUT:  Double! = 30.0
-    WHITELIST:        List(String)! = ["ws", "wss", "http", "https"]
+    PROTOCOL_VERSION : UInt16!       :- 13
+    DEFAULT_TIMEOUT  : Double!       :- 30.0
+    WHITELIST        : List(String)! :- ["ws", "wss", "http", "https"]
 ```
 
 Consumers reference the constants via `Constants.PROTOCOL_VERSION` etc. (Field defaults are evaluated at compile time under the Q10-B relaxation, §4.16.10.)
@@ -8358,10 +8383,10 @@ The F73 retirement of `module <name>` headers stands **unconditionally** at v1.0
 
 def plugin:
     # ---- Manifest ----
-    name:    String!       = "http-nsurlsession"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                          max: SemVer(2, 0, 0))
+    name    : String!       :- "http-nsurlsession"
+    version : SemVer!       :- SemVer(0, 1, 0)
+    compat  : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                            max: SemVer(2, 0, 0))
 
     # ---- Foreign surface (this plugin's OS imports) ----
     foreign "Foundation":
@@ -8386,10 +8411,10 @@ on each symbol — the compiler synthesizes the entire peer atom:
 
 ```bash
 def plugin Libc:
-    name:    String!       = "libc"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                          max: SemVer(2, 0, 0))
+    name    : String!       :- "libc"
+    version : SemVer!       :- SemVer(0, 1, 0)
+    compat  : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                            max: SemVer(2, 0, 0))
     foreign "libc":
         symbol "puts" as puts_(line: String!) -> Int
         symbol "abs"  as abs_(x: Int!)        -> Int
@@ -8915,7 +8940,7 @@ def UIController:
     
     state:
         current_view: View
-        pending_updates: Int = 0
+        pending_updates : Int :- 0
     
     methods:
         async function refresh(self): ...          # runs on main thread
@@ -9021,10 +9046,10 @@ section class Channel:
     contains: fields
     composition_mode: nested
     parameters:
-        mode: DistributionMode = .work
-        capacity: Int = nil          # bare `Int` is nil-allowed (unified rule §3.6.1); Optional-boxed at C level (F39 L5). nil = unbounded (default).
-        on_full: OverflowPolicy = .block   # required when capacity is set
-        topic_fn: TopicFn = nil       # TopicFn is a Callable (reference); nil-allowed by default. Required when mode = .pub.
+        mode     : DistributionMode :- .work
+        capacity : Int                       # bare `Int` is nil-allowed (unified rule §3.6.1); Optional-boxed at C level (F39 L5). Starts nil = unbounded (default).
+        on_full  : OverflowPolicy   :- .block   # required when capacity is set
+        topic_fn : TopicFn                   # TopicFn is a Callable (reference); starts nil. Required when mode = .pub.
     
     state:
         instance_subscribers: [Subscriber] = []
@@ -9048,7 +9073,7 @@ Declare typed channel items as fields inside `channel:`. cxc generates `send`/`s
 def WSFramer:
     is_server: Bool
     state:
-        buffer: Bytes = Bytes()
+        buffer : Bytes :- Bytes()
     channel:
         input: Bytes                              # work mode (default)
         output: Frame
@@ -9086,7 +9111,7 @@ The v0.5 pattern, wrapping declared state fields for auto-publish, is preserved 
 ```elixir
 def Order:
     state:
-        status: OrderStatus = .pending
+        status : OrderStatus :- .pending
     channel:
         state:
             status                # setting order.status auto-publishes StateChange event
@@ -9133,9 +9158,9 @@ section class Signal:
     composition_mode: nested
     
     state:
-        set: Bool = false
-        value: SignalValue
-        waiters: [Continuation] = []
+        set     : Bool           :- false
+        value   : SignalValue
+        waiters : [Continuation] :- []
     
     generator field_setter(field: FieldSpec) -> Code:
         return quote:
@@ -9394,7 +9419,7 @@ Objective-C's type system is less precise than cxc's. Values crossing the bounda
 **`id` → `Any`.** ObjC APIs returning `id` come into cxc as `Any`. Method calls on `Any` are runtime-dispatched:
 
 ```elixir
-result: Any = some_objc_api()
+let result: Any = some_objc_api()
 # result.method() dispatches through the runtime; runtime error if method not found.
 
 match result:
@@ -10463,13 +10488,13 @@ def DefaultOrderProcessor(OrderProcessor):
     state:
         inventory: Inventory              # internal by convention (no `expose`)
         weak delegate: OrderProcessorDelegate   # exposed via the `expose state:` header below
-        pending: [Order] = []
+        pending : [Order] :- []
     
     state:
         # Alternative shape: an entire section header exposed.
         # Fields defined here are all exposed.
         # inventory is internal; delegate could also be exposed.
-        current_load: Int = 0
+        current_load : Int :- 0
     
     function constructor(self, id: ProcessorID, inventory: Inventory):
         self.id = id
@@ -10527,11 +10552,11 @@ def Order:  # equivalent to above
 
 def RequestCounter:
     compile_time mutable:              # class-level mutable counter
-        total_requests: Int = 0
-        active_requests: Int = 0
+        total_requests  : Int :- 0
+        active_requests : Int :- 0
     
     static:                            # class-level constants (compile_time immutable)
-        MAX_CONCURRENT: Int = 100
+        MAX_CONCURRENT : Int :- 100
 
 def SecureVault:
     # Internal-by-convention identity fields.
@@ -10566,8 +10591,8 @@ def Counter:
     id: CounterID
     
     channel:
-        value: Int = 0
-        max: Int = 100
+        value : Int :- 0
+        max   : Int :- 100
 
 # Usage:
 counter = Counter(id: CounterID.generate())
