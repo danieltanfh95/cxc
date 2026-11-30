@@ -121,15 +121,63 @@ dlopen fails flat-namespace lookup at load time. Bodies that read
 or write ivars still need `--body-file` with hand-written
 `object_getIvar` / KVC. The `--body-file` escape hatch stays live.
 
-**S2a-v4, open.** Resolve the ivar visibility blocker. Options:
-(a) source-level rewrite that converts `self->_n` into
-`object_getIvar` / `object_setIvar` calls on class-level `Ivar`
-handles resolved via `class_getInstanceVariable` at delta load;
-(b) `-Wl,-exported_symbol_list` with the host's ivar names explicitly
-promoted, kept in sync with the lowered class AST;
-(c) class-rename clone that duplicates the host's ivar layout so
-the delta carries its own ivar symbols. (a) is portable and does
-not require linker-side cooperation.
+**S2a-v4, open.** Resolve the ivar visibility blocker.
+
+Field investigation 2026-11-30 confirmed (a) works for ivar
+access: declare `Ivar` handles in the delta, resolve them at
+delta load via `__attribute__((constructor))` +
+`class_getInstanceVariable`, then shadow bare `_field`
+identifiers with lvalue macros of the shape
+`(*(T *)((char *)(__bridge void *)self + ivar_getOffset(h)))`.
+Macros are lvalue-compatible so `_n = x`, `&_n`, `sizeof(_n)`,
+and `_n.field` all expand correctly.  ARC drift is acceptable
+for hot-reload.
+
+**But the ivar shim is not enough.** The method body also
+references synthesized types the delta TU doesn't declare:
+
+- `<Atom>_State` — per-atom state struct from `emit-state-struct`
+- `_Cxc_Optional_T` — Optional wrapper for every T in the program
+- `_Cxc_DecodeOutcome_T`, `_Cxc_R_T` — reason-box and decode wrappers
+- Phase constant pointers (already handled via `extern` decls)
+
+Each of these is synthesized by the host emitter per the lowered
+program.  Without them, clang in the delta TU errors with
+`use of undeclared identifier '<Type>'` on both the arm-body
+locals (`Counter_State __cxc_snap`) and the Optional literals
+(`(_Cxc_Optional_Int64){.present = 1, ...}`).
+
+**S2a-v4 therefore needs a sidecar ABI header.** Options:
+
+(a1) **Sidecar header + ivar shim.** Host emit writes a
+     `<binary>.cxc-abi.h` alongside the .m containing every synth
+     typedef plus runtime-helper extern decls.  Delta `#include`s
+     the sidecar then composes the ivar shim.  Clean separation;
+     host builds get one extra output.
+(b) **`#include host.m` with mode flag.** Host emit guards every
+    `@implementation` and top-level definition behind
+    `#ifndef CXC_DELTA_MODE`.  Delta `#include`s the full host .m
+    with `-DCXC_DELTA_MODE=1` + its own free-function body.
+    Simpler macro surgery, more coupling.
+(c) **Class-rename clone with ivar layout matching.**  Delta
+    declares a separate `Counter_Delta` class with identical ivar
+    layout; the free function casts `self` to `Counter_Delta *`
+    and accesses ivars directly.  Fragile — any host ivar
+    reorder silently miscompiles the delta.
+
+(a1) is the preferred path.  Work breakdown:
+
+1. Add `cxc.emit/emit-cxc-abi-header` that returns the synth
+   typedef + extern section as a standalone .h string.
+2. Thread it through `compile-source-to-file` so a successful
+   compile writes `<out-dir>/<name>.cxc-abi.h`.
+3. Extend `cxc.delta-emit/delta-module` to `#include` the sidecar
+   (resolved via the host's build dir) and emit the ivar shim.
+4. Pass `-DCXC_SINGLE_MAIN_QUEUE=1` in the delta build (currently
+   missing — exposes the dead-code branch in method bodies).
+5. Smoke-test auto-extraction end-to-end on Counter.
+
+Deferred until the sidecar-header refactor lands.
 
 **S2b, shipped.** `compiler/src/cxc/daemon.clj` carries
 `cmd: watch-start {dir}`, `cmd: watch-events {id}`, `cmd:
