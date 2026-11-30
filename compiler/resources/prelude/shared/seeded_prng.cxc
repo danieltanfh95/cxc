@@ -11,7 +11,7 @@ def SeededPrng(seed: Int!):
     # handle; see `cxc-runtime-helpers`); the atom itself just
     # holds the handle.
 
-    handle: Int! = native_seeded_prng_new(seed)
+    handle: Int!
 
     # Next state as Int in [1, 2^31-2]. Each call advances the
     # underlying state exactly once.
@@ -23,6 +23,8 @@ def SeededPrng(seed: Int!):
     # ergonomics — bare-Int arg literals lower via the envelope path.
     below(n: Int) :- native_seeded_prng_below(handle, n)
 
-    -> alive
+    -> init
+        handle => native_seeded_prng_new(seed)
+    init -> alive
 
     -> end

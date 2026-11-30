@@ -8,9 +8,11 @@ def Key:
     case f
 
 def TestKeyboardInput(events: Int! = 0):
-    remaining: Int! = events
+    remaining: Int!
 
-    -> running
+    -> init
+        remaining => events
+    init -> running
         self :> beat
 
     -> end

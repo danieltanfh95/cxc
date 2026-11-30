@@ -122,9 +122,10 @@ def FileSystem:
 # hickey-cycle-313 — ReadFile. Opens, slurps content, emits read_done +
 # closed, terminates. Failure path emits failed(err: IOError).
 def ReadFile(path: String!):
-    content: String = nil
+    content: String
 
     -> opening
+        content => nil
         self :> start
 
     opening <: start -> finishing
@@ -142,10 +143,13 @@ def ReadFile(path: String!):
 # a buffer, flushes on close, emits closed(bytes:) with the byte count.
 # preload fills the buffer at construction for spit's one-shot shape.
 def WriteFile(path: String!, preload: String! = ""):
-    buffer: String! = ""
-    rc:     Int     = 0
+    buffer: String!
+    rc:     Int
 
-    -> opening
+    -> init
+        buffer => ""
+        rc     => 0
+    init -> opening
         self :> start
 
     opening <: start:
@@ -176,10 +180,13 @@ def WriteFile(path: String!, preload: String! = ""):
 # WriteFile stays buffered-atomic for correctness-under-crash on
 # whole-file replacement.
 def AppendFile(path: String!):
-    fd:       Int = -1
-    close_rc: Int = 0
+    fd:       Int
+    close_rc: Int
 
-    -> opening
+    -> init
+        fd       => -1
+        close_rc => 0
+    init -> opening
         self :> start
 
     # Direct start→opened transition so main's write/close sends don't
@@ -213,9 +220,10 @@ def AppendFile(path: String!):
 # shippable (prior Bytes-field ivar was `__unsafe_unretained` under
 # ARC, dangling-pointer crash on snapshot-init).
 def ReadBytesFile(path: String!):
-    data: Bytes = nil
+    data: Bytes
 
     -> opening
+        data => nil
         self :> start
 
     opening <: start -> finishing

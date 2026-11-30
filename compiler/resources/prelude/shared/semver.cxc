@@ -15,9 +15,9 @@
 # time — not required for v1.0 manifest introspection.
 
 def SemVer:
-    major: Int! = 0
-    minor: Int! = 0
-    patch: Int! = 0
+    major : Int! :- 0
+    minor : Int! :- 0
+    patch : Int! :- 0
 
 def VersionRange:
     min: SemVer!

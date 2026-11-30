@@ -7,9 +7,11 @@ def CancelToken:
     #
     # One-way: `cancel` sets `cancelled => true` and it stays true.
 
-    cancelled: Bool! = false
+    cancelled: Bool!
 
-    -> active
+    -> init
+        cancelled => false
+    init -> active
 
     active <: cancel -> active
         cancelled => true
