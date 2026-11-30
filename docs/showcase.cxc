@@ -1,0 +1,136 @@
+# cxc feature showcase — every ratified construct, one runnable file.
+#
+# Exercised here:
+#
+#   Records          — `name : Type :- value` field defaults; schema-only
+#                      fields; record-level parametric observation.
+#   Enums            — `case name` variants; `.case_name` constructor sugar.
+#   Atoms            — `-> init` + `init -> next` phase-chain sugar (D2+D8);
+#                      staging `=>`; typed observation `name : Type :- body`;
+#                      inferred observation `name :- expr`.
+#   Messages         — sync `|>`, async `:>`, self-send `self :> msg`;
+#                      wildcard arm `* <: msg`.
+#   Dispatch         — phase-arm `src <: msg -> tgt`; arm guard `|: expr`;
+#                      expression-position `||: g : v |?: fallback`.
+#   Containers       — List of T, FP-only `.append` / `.filter` /
+#                      `.for_each` / `.at`; nullable fallback `v ?? default`.
+#   Nullability      — `T` nullable, `T!` non-nil.
+#   Caps             — `use console: Console`.
+#   Conditions       — `raise ErrType(...)` + `or ErrType(field: name):`
+#                      recovery with bare pattern (D7, no `let` prefix).
+#   Ctor params      — `def X(arg: T = default):` — the one position where
+#                      `=` default still lives.
+#   Statement let    — `let name: T = expr` inside arm bodies.
+#
+# Not exercised here (covered elsewhere):
+#
+#   Plugins          — `def plugin:` + `foreign` + `use plugin: Plugin`.
+#                      See compiler/resources/prelude/target/shared/console.cxc.
+#   Set of T, Map    — see docs/rosetta/game-of-life.cxc (Set of Cell),
+#                      compiler/examples/*.cxc (Map of (K, V)).
+#   .fold / seq      — see docs/rosetta/averages-mean.cxc,
+#                      docs/rosetta/game-of-life.cxc.
+#   Sub-atoms        — see docs/writing-corvid/patterns/.
+#
+# Run:
+#   cd compiler
+#   ./bin/cxc compile ../docs/showcase.cxc /tmp/showcase-out
+#   /tmp/showcase-out/showcase
+
+# -------------------------------------------------- types
+
+def TaskKind:
+    case print_it
+    case buffer_it
+    case discard_it
+
+def Task:
+    kind     : TaskKind                   # schema-only (required ctor arg)
+    payload  : String!
+    priority : Int!     :- 1              # record default via `:-` (D5)
+
+    # record-level parametric observation
+    label(prefix: String!) :- prefix + ": " + payload
+
+def WorkerError:
+    reason : String!
+
+# -------------------------------------------------- Worker atom
+
+def Worker(tag: String! = "worker"):      # ctor-param default (= stays legal)
+    use console: Console
+
+    buffered  : List of String            # bare decl — F41 exempt via init staging
+    processed : Int!
+    failures  : Int!
+
+    # typed observation (D4) — explicit return type
+    total_processed : Int! :- processed
+
+    # inferred observation
+    had_failures :- failures > 0
+
+    -> init                               # D8 phase chain: init stages, chains to idle
+        buffered  => []
+        processed => 0
+        failures  => 0
+    init -> idle
+
+    idle <: submit(t: Task) -> idle
+        |: t.kind == TaskKind.print_it
+        console.write(t.label(prefix: self.tag))
+        processed => processed + 1
+
+    idle <: submit(t: Task) -> idle
+        |: t.kind == TaskKind.buffer_it
+        buffered  => buffered.append(t.payload)
+        processed => processed + 1
+
+    idle <: submit(t: Task) -> idle       # fall-through — matches discard_it
+        processed => processed + 1
+
+    idle <: flush -> idle
+        |: buffered.count() == 0
+        raise WorkerError(reason: "nothing to flush")
+
+    idle <: flush -> idle
+        buffered.for_each(s => console.write(s))
+        buffered => buffered.filter(x => false)
+
+    * <: stop -> end                      # wildcard arm — halt from any phase
+
+# -------------------------------------------------- main
+
+def main:
+    use console: Console
+
+    worker : Worker
+    tasks  : List of Task
+
+    -> init
+        worker => Worker(tag: "svc")
+        tasks  => [Task(kind: TaskKind.print_it,   payload: "hello"),
+                   Task(kind: TaskKind.buffer_it,  payload: "later-1"),
+                   Task(kind: TaskKind.buffer_it,  payload: "later-2"),
+                   Task(kind: TaskKind.discard_it, payload: "gone")]
+    init -> running
+        tasks.for_each(t => |> worker.submit(t: t))
+
+        |> worker.flush()
+        or WorkerError(reason: r):        # D7 bare pattern — no `let` prefix
+            console.write("flush-err: " + r)
+
+        # expression-position multi-arm dispatch (||: + |?:)
+        let status: String = ||: worker.had_failures        : "had-failures"
+                             ||: worker.total_processed > 0 : "ok"
+                             |?: "idle"
+        console.write("status: " + status)
+
+        # nullable fallback — buffered may be empty after flush
+        let first: String = worker.buffered.at(0) ?? "empty"
+        console.write("first-buffered: " + first)
+
+        worker :> stop                    # async stop — wildcard arm catches
+        self :> finish
+
+    running <: finish -> end
