@@ -17,11 +17,6 @@ Example:
 
 ```elixir
 def PlayableUnit(card: Card!, owner_seat: Int!):
-    current_hp:     Int!  = card.hp
-    silenced:       Bool! = false
-    thorn_attached: Bool! = false
-    atk_bonus:      Int!  = 0
-
     total_attack :- card.attack + atk_bonus
     reflect_bonus :- ||: card.combat_effect.kind == EffectKind.reflect_bonus : card.combat_effect.amount
                      ||: thorn_attached : 1
@@ -30,7 +25,12 @@ def PlayableUnit(card: Card!, owner_seat: Int!):
                                         : amount.min(card.combat_effect.amount)
                                       ||: else : amount
 
-    -> alive
+    -> init
+        current_hp     : Int!  => card.hp
+        silenced       : Bool! => false
+        thorn_attached : Bool! => false
+        atk_bonus      : Int!  => 0
+    init -> alive
 
     alive <: take_damage(amount: Int!) -> alive
         |: self.effective_damage(amount) < current_hp
