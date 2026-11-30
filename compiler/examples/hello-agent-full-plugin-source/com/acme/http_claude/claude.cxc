@@ -1,8 +1,8 @@
 def plugin:
-    name:    String!       = "com.acme.http_claude"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                          max: SemVer(2, 0, 0))
+    name    : String!       :- "com.acme.http_claude"
+    version : SemVer!       :- SemVer(0, 1, 0)
+    compat  : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                            max: SemVer(2, 0, 0))
 
 # Backend: DeepSeek's Anthropic-compatible endpoint (Bearer auth via
 # `Authorization: Bearer <DEEPSEEK_API_KEY>`; request/response bodies
@@ -57,12 +57,14 @@ def Claude:
     use json:     Json
     use env_vars: EnvVars
 
-    model:    String = "deepseek-chat"
-    endpoint: String = "https://api.deepseek.com/anthropic/v1/messages"
-    key_var:  String = "DEEPSEEK_API_KEY"
-    # Static Anthropic-shape tool catalog. Names here must match the
+    # Static Anthropic-shape tool catalog. Names in tools_json must match the
     # dispatch in the response parser below.
-    tools_json: String = "[{\"name\":\"run_shell\",\"description\":\"Execute a shell command and return combined stdout+stderr.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"cmd\":{\"type\":\"string\"}},\"required\":[\"cmd\"]}},{\"name\":\"read_file\",\"description\":\"Read a text file and return its contents.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"write_file\",\"description\":\"Write text to a file (overwrites).\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}},{\"name\":\"get_env\",\"description\":\"Read an environment variable, empty string if unset.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}}]"
+    -> init
+        model      : String => "deepseek-chat"
+        endpoint   : String => "https://api.deepseek.com/anthropic/v1/messages"
+        key_var    : String => "DEEPSEEK_API_KEY"
+        tools_json : String => "[{\"name\":\"run_shell\",\"description\":\"Execute a shell command and return combined stdout+stderr.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"cmd\":{\"type\":\"string\"}},\"required\":[\"cmd\"]}},{\"name\":\"read_file\",\"description\":\"Read a text file and return its contents.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},{\"name\":\"write_file\",\"description\":\"Write text to a file (overwrites).\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}},{\"name\":\"get_env\",\"description\":\"Read an environment variable, empty string if unset.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}}]"
+    init -> ready
 
     # Multi-turn tool-use entry point. Caller owns the messages array
     # JSON (agent-side history). Sends the tool catalog every call;
@@ -108,5 +110,3 @@ def Claude:
                      stop_reason: stop_variant,
                      tool_id:     tc_id,
                      tool_action: tc_action)
-
-    -> ready

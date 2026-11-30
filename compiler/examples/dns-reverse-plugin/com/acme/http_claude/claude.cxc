@@ -1,7 +1,7 @@
 def Claude:
-    model: String = "sonnet"
+    -> init
+        model : String => "sonnet"
+    init -> ready
 
     hello() :- String
         "hello from " + model
-
-    -> ready

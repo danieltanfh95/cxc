@@ -9,11 +9,11 @@
 # Path-derived module name is `appkit` (dir under src-dir root).
 
 def plugin:
-    name:          String!       = "appkit"
-    version:       SemVer!       = SemVer(0, 1, 0)
-    compat:        VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                                max: SemVer(2, 0, 0))
-    runtime_shape: RuntimeShape! = RuntimeShape.main_runloop
+    name          : String!       :- "appkit"
+    version       : SemVer!       :- SemVer(0, 1, 0)
+    compat        : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                                  max: SemVer(2, 0, 0))
+    runtime_shape : RuntimeShape! :- RuntimeShape.main_runloop
 
     foreign "appkit":
         symbol "ak_prep"        -> () -> Int32

@@ -27,15 +27,15 @@ def main:
     use tools:   AgentTools
     use json:    Json
 
-    history:    String! = ""
-    turn_steps: Int!    = 0
-    step_cap:   Int!    = 6
-
     # `starting` is not one-hop ceremony — it separates first-entry
     # (fire greeting once) from re-entry into `awaiting` after each
     # turn (no greeting). Moving the greeting to `-> awaiting then:`
     # would fire it on every round-trip.
-    -> starting
+    -> init
+        history    : String! => ""
+        turn_steps : Int!    => 0
+        step_cap   : Int!    => 6
+    init -> starting
         self :> boot()
 
     starting <: boot -> awaiting

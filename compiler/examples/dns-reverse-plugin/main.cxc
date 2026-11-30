@@ -2,8 +2,9 @@ from com.acme.http_claude import Claude
 
 def main:
     use console: Console
-    c: Claude = Claude()
 
-    -> running
+    -> init
+        c : Claude => Claude()
+    init -> running
         console.write((c.hello()).to_string())
     -> end

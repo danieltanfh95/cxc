@@ -3,7 +3,9 @@ def Claude:
     use json: Json
     use env_vars: EnvVars
 
-    model: String = "claude-haiku-4-5-20251001"
+    -> init
+        model : String => "claude-haiku-4-5-20251001"
+    init -> ready
 
     ask(prompt: String) :- String
         let key: String = env_vars.get_or("ANTHROPIC_API_KEY", "")
@@ -15,4 +17,3 @@ def Claude:
         ||: text == ""             : "(no text)"
         ||: else                   : text
 
-    -> ready
