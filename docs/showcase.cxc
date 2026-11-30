@@ -6,8 +6,10 @@
 #                      fields; record-level parametric observation.
 #   Enums            — `case name` variants; `.case_name` constructor sugar.
 #   Atoms            — `-> init` + `init -> next` phase-chain sugar (D2+D8);
-#                      staging `=>`; typed observation `name : Type :- body`;
-#                      inferred observation `name :- expr`.
+#                      staging `=>`; co-located field decl
+#                      `name : Type => value` in init (D3); typed observation
+#                      `name : Type :- body`; inferred observation
+#                      `name :- expr`.
 #   Messages         — sync `|>`, async `:>`, self-send `self :> msg`;
 #                      wildcard arm `* <: msg`.
 #   Dispatch         — phase-arm `src <: msg -> tgt`; arm guard `|: expr`;
@@ -60,20 +62,16 @@ def WorkerError:
 def Worker(tag: String! = "worker"):      # ctor-param default (= stays legal)
     use console: Console
 
-    buffered  : List of String            # bare decl — F41 exempt via init staging
-    processed : Int!
-    failures  : Int!
-
     # typed observation (D4) — explicit return type
     total_processed : Int! :- processed
 
     # inferred observation
     had_failures :- failures > 0
 
-    -> init                               # D8 phase chain: init stages, chains to idle
-        buffered  => []
-        processed => 0
-        failures  => 0
+    -> init                               # D8 phase chain + D3 co-located decls
+        buffered  : List of String => []
+        processed : Int!           => 0
+        failures  : Int!           => 0
     init -> idle
 
     idle <: submit(t: Task) -> idle
@@ -104,15 +102,12 @@ def Worker(tag: String! = "worker"):      # ctor-param default (= stays legal)
 def main:
     use console: Console
 
-    worker : Worker
-    tasks  : List of Task
-
-    -> init
-        worker => Worker(tag: "svc")
-        tasks  => [Task(kind: TaskKind.print_it,   payload: "hello"),
-                   Task(kind: TaskKind.buffer_it,  payload: "later-1"),
-                   Task(kind: TaskKind.buffer_it,  payload: "later-2"),
-                   Task(kind: TaskKind.discard_it, payload: "gone")]
+    -> init                               # fields introduced at first staging site (D3)
+        worker : Worker      => Worker(tag: "svc")
+        tasks  : List of Task => [Task(kind: TaskKind.print_it,   payload: "hello"),
+                                  Task(kind: TaskKind.buffer_it,  payload: "later-1"),
+                                  Task(kind: TaskKind.buffer_it,  payload: "later-2"),
+                                  Task(kind: TaskKind.discard_it, payload: "gone")]
     init -> running
         tasks.for_each(t => |> worker.submit(t: t))
 

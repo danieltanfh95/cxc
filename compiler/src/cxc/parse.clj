@@ -2424,20 +2424,24 @@
               p3        (skip-newlines tokens p2)]
           (recur ups (conj stmts prop) p3))
 
-        ;; field update: `<ident> => <expr>`
+        ;; field update: `<ident> => <expr>`  OR
+        ;; hickey-cycle-314 D3 (T17) — co-located field decl:
+        ;;   `<ident> : <Type> => <expr>` introduces the field schema
+        ;;   AT its first `=>` site (initial-phase on-enter only; a
+        ;;   post-fold pass rejects the shape outside init). The
+        ;;   update carries `:type` + `:introduces-field? true`, a
+        ;;   post-parse injector lifts the schema into :data-section.
         (and (at? tokens p :ident)
-             (at? tokens (inc p) :glyph "=>"))
+             (or (at? tokens (inc p) :glyph "=>")
+                 (and (at? tokens (inc p) :punct ":")
+                      (not (at? tokens (+ p 2) :newline)))))
         (let [[name p2] (expect tokens p :ident)
+              [ty p-ty] (if (at? tokens p2 :punct ":")
+                          (parse-type tokens (inc p2))
+                          [nil p2])
               _         ;; 2026-09-17 — `=>` is a one-shot transformation
                         ;; per field per transition (see
                         ;; [[corvid-transition-arrow-one-shot]] memory).
-                        ;; Reject a second `field =>` on the same field
-                        ;; in the same then: block — that would be
-                        ;; smuggled sequential assignment. Users compose
-                        ;; via one `=>` with the whole transformation
-                        ;; chained (`xs => xs.insert(a).without(b)`)
-                        ;; or split intermediate steps into `let`
-                        ;; bindings, only the last one committed via `=>`.
                         (when (some #(= name (:field %)) ups)
                           (fail! tokens p
                                  (str "duplicate `" name " =>` in this then: block. "
@@ -2445,10 +2449,12 @@
                                       "per field per transition. Compose the whole "
                                       "chain in one `=>`, or split intermediate values "
                                       "into `let` bindings.")))
-              [_ p3]    (expect tokens p2 :glyph "=>")
+              [_ p3]    (expect tokens p-ty :glyph "=>")
               [rhs p4]  (parse-expr tokens p3)
-              p5        (skip-newlines tokens p4)]
-          (recur (conj ups {:field name :expr rhs}) stmts p5))
+              p5        (skip-newlines tokens p4)
+              up        (cond-> {:field name :expr rhs}
+                          ty (assoc :type ty :introduces-field? true))]
+          (recur (conj ups up) stmts p5))
 
         ;; I3 — statement entry
         :else
@@ -2564,9 +2570,18 @@
               [cs cur2] (append-stmt clauses curr prop)]
           (recur cs cur2 seen-fields p3))
 
+        ;; staging update: `<ident> => <expr>`  OR
+        ;; hickey-cycle-314 D3 (T17) — co-located field decl:
+        ;;   `<ident> : <Type> => <expr>` introduces the field schema
+        ;;   AT its first `=>` site.
         (and (at? tokens p :ident)
-             (at? tokens (inc p) :glyph "=>"))
+             (or (at? tokens (inc p) :glyph "=>")
+                 (and (at? tokens (inc p) :punct ":")
+                      (not (at? tokens (+ p 2) :newline)))))
         (let [[name p2] (expect tokens p :ident)
+              [ty p-ty] (if (at? tokens p2 :punct ":")
+                          (parse-type tokens (inc p2))
+                          [nil p2])
               _         (when (contains? seen-fields name)
                           (fail! tokens p
                                  (str "duplicate `" name " =>` in this "
@@ -2576,10 +2591,12 @@
                                       "chain in one `=>`, or split "
                                       "intermediate values into `let` "
                                       "bindings.")))
-              [_ p3]    (expect tokens p2 :glyph "=>")
+              [_ p3]    (expect tokens p-ty :glyph "=>")
               [rhs p4]  (parse-expr tokens p3)
               p5        (skip-newlines tokens p4)
-              [cs cur2] (append-update clauses curr {:field name :expr rhs})]
+              up        (cond-> {:field name :expr rhs}
+                          ty (assoc :type ty :introduces-field? true))
+              [cs cur2] (append-update clauses curr up)]
           (recur cs cur2 (conj seen-fields name) p5))
 
         :else
@@ -3002,6 +3019,89 @@
                    :phase-swallow? false}
             (:replace? n) (assoc :replace? true)))))
     body)))
+
+(defn- inject-init-staged-field-decls
+  "hickey-cycle-314 D3 / T17 (2026-11-30) — co-located field decl.
+
+   The parser now accepts `name : Type => expr` at staging position.
+   Entries with `:introduces-field? true` carry both the field schema
+   and the init value. This post-fold step walks the def body, finds
+   such entries inside the initial-phase on-enter transition, and
+   lifts a `{:node :field :name N :type T}` into the `:data-section`
+   for each. The update entries keep their `:field`/`:expr` so the
+   staging commit still fires at init.
+
+   Rejects the shape outside an initial-phase on-enter body: the
+   syntax is for first-declaration-with-staging, not mid-run field
+   introduction (that would be dynamic schema). Non-initial-phase
+   uses raise a user error pointing the author back to the normal
+   two-step form."
+  [def-node]
+  (let [body (:body def-node)
+        ;; Find the implicit initial-phase on-enter transition
+        ;; (source kind :implicit, no :receive, target == initial phase).
+        ;; We approximate "initial phase" as the FIRST implicit-on-enter
+        ;; transition's target in source order.  Per D8/D2 convention
+        ;; this is `-> init`.
+        implicit-on-enters
+        (filter (fn [n]
+                  (and (= :transition (:node n))
+                       (= :implicit (get-in n [:source :kind]))
+                       (nil? (:receive n))))
+                body)
+        init-target (some-> implicit-on-enters first :target)
+        init-transitions
+        (filter #(= init-target (:target %)) implicit-on-enters)
+        ;; Collect every :introduces-field? update across init-phase
+        ;; on-enter clauses.
+        introduced
+        (vec
+         (for [t init-transitions
+               c (:body t)
+               :when (= :then-clause (:node c))
+               u (:updates c)
+               :when (:introduces-field? u)]
+           {:node :field :name (:field u) :type (:type u)}))
+        ;; Error-check: any :introduces-field? update OUTSIDE an
+        ;; init-phase on-enter is a user error.
+        _ (doseq [n body
+                  :when (= :transition (:node n))
+                  :when (not (and (= :implicit (get-in n [:source :kind]))
+                                  (nil? (:receive n))
+                                  (= init-target (:target n))))
+                  c (:body n)
+                  :when (= :then-clause (:node c))
+                  u (:updates c)
+                  :when (:introduces-field? u)]
+            (throw (ex-info
+                    (str "co-located field decl `" (:field u)
+                         " : <Type> => ...` is only legal inside the "
+                         "initial-phase on-enter body (conventionally "
+                         "`-> init`). Declare the field at the atom's "
+                         "top level (bare `" (:field u) ": <Type>`) and "
+                         "keep this line as a plain `" (:field u) " => "
+                         "<expr>` staging update.")
+                    {:field (:field u)})))]
+    (if (empty? introduced)
+      def-node
+      ;; Splice the synthesized field decls into :data-section (or
+      ;; create one if the atom had no top-level fields).
+      (let [[prefix dsec+rest] (split-with #(not= :data-section (:node %)) body)
+            dsec               (first dsec+rest)
+            after-dsec         (rest dsec+rest)]
+        (if dsec
+          (let [existing     (:fields dsec)
+                existing-set (set (map :name existing))
+                new-fields   (remove #(contains? existing-set (:name %))
+                                     introduced)
+                new-dsec     (assoc dsec :fields
+                                    (into (vec existing) new-fields))
+                new-body     (vec (concat prefix [new-dsec] after-dsec))]
+            (assoc def-node :body new-body))
+          ;; No data-section yet — inject one at the head of body.
+          (let [new-dsec {:node :data-section :fields introduced}
+                new-body (vec (into [new-dsec] body))]
+            (assoc def-node :body new-body)))))))
 
 (defn- promote-bound-colon-dash-fields-to-observables
   "hickey-cycle-314 D4 (2026-11-30) — when `def` reshape has determined
@@ -3832,6 +3932,7 @@
                 (seq ctor)
                 queue-cfg)
             (-> raw-def
+                inject-init-staged-field-decls
                 promote-bound-colon-dash-fields-to-observables
                 (assoc :inferred-kind :agent))
 
