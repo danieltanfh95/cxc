@@ -3,6 +3,10 @@
 <syntaxhighlight lang="elixir">
 # https://rosettacode.org/wiki/Averages/Arithmetic_mean
 
+# Fold reduces a list to a scalar: start with 0, accumulate by adding each
+# element. Multiply by 1.0 to promote the division to Float. No explicit
+# loop; the fold IS the iteration primitive.
+
 def main:
     use console: Console
     xs: List of Int

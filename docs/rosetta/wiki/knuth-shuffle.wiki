@@ -3,6 +3,10 @@
 <syntaxhighlight lang="elixir">
 # https://rosettacode.org/wiki/Knuth_shuffle
 
+# FP-shaped Knuth shuffle. Instead of swapping in place, pick a random index
+# from the remaining pool, move that element to result, drop from pool, repeat.
+# Random is an explicit capability on the atom.
+
 def main:
     use console: Console
     use random: Random

@@ -3,16 +3,16 @@
 <syntaxhighlight lang="elixir">
 # https://rosettacode.org/wiki/Conway%27s_Game_of_Life
 #
-# Three-atom decomposition: Ticker clocks generations, Grid holds the
-# sparse live-cell set and derives the next generation, View renders.
-# Message broadcasts (`:>`) chain ticker.tick -> grid.frame_ready
-# -> view.show_frame, so each atom is decoupled from the others'
-# scheduling.
+# My take on conway's game of life with OOP done right:
+# explicit, decoupled and functional.
 
+# cells are sparsely stored on the grid (Set of Cell, no dense array)
 def Cell:
     x: Int!
     y: Int!
 
+# the clock. OOP has no imperative loops, so
+# we use message dispatch for iteration instead.
 def Ticker(ticks: Int!):
     count: Int!
 
@@ -40,6 +40,8 @@ def Grid(width: Int!, height: Int!):
 
     init -> running
 
+    # `:-` denotes pure lazy computation
+    # `=>` indicates a change in state.
     alive(x: Int!, y: Int!) :- self.alive_cells.contains(Cell(x, y))
 
     neighbors(x: Int!, y: Int!) :-
@@ -62,6 +64,7 @@ def Grid(width: Int!, height: Int!):
         :> frame_ready(cells: self.alive_cells, w: self.width, h: self.height)
 
 def View:
+    # notice this means we can scope side effects to the object
     use console: Console
 
     row_at(cells: Set of Cell, w: Int!, y: Int!) :-

@@ -1,5 +1,9 @@
 # https://rosettacode.org/wiki/Palindrome_detection
 
+# Compare code points from both ends until the pointers meet. Early-exit
+# through dispatch guards: if a pair differs, the atom ends in the fail
+# phase; if the pointers cross, it ends in the success phase.
+
 def main:
     use console: Console
     text: String!

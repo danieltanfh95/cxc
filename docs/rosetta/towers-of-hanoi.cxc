@@ -1,5 +1,10 @@
 # https://rosettacode.org/wiki/Towers_of_Hanoi
 
+# True recursion needs a call stack. cxc has no sync-send to self, so the
+# stack is reified as a List of Move records. One step pops the top: if n==1
+# it prints and pops, otherwise it expands into three sub-moves in reverse
+# order so LIFO replay matches the recursive unfold.
+
 def Move:
     n:   Int!
     src: String!

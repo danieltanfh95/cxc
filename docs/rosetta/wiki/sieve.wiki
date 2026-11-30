@@ -3,6 +3,10 @@
 <syntaxhighlight lang="elixir">
 # https://rosettacode.org/wiki/Sieve_of_Eratosthenes
 
+# Classic sieve. Candidates grow 2..N, then repeatedly: the head is prime,
+# filter out its multiples, continue until empty. OOP has no imperative loops,
+# so both the seed and the sieve run as self-send state machines.
+
 def main:
     use console: Console
     candidates: List of Int!
