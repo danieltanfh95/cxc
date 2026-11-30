@@ -1259,7 +1259,9 @@ def Enemy:
     dead -> end
 
 def EnemySpawner:
-    active_enemies: List of Enemy = []
+    -> init
+        active_enemies : List of Enemy => []
+    init -> running
 
     self <: active_enemies.died(e: Enemy)
     -> self

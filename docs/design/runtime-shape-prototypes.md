@@ -34,11 +34,11 @@ stack.
 
 ```corvid
 def plugin:
-    name:          String!       = "appkit"
-    version:       SemVer!       = SemVer(0, 1, 0)
-    compat:        VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                                max: SemVer(2, 0, 0))
-    runtime_shape: RuntimeShape! = RuntimeShape.main_runloop
+    name          : String!       :- "appkit"
+    version       : SemVer!       :- SemVer(0, 1, 0)
+    compat        : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                                  max: SemVer(2, 0, 0))
+    runtime_shape : RuntimeShape! :- RuntimeShape.main_runloop
 
     foreign "appkit":
         symbol "ak_window_open" -> (Int32, Int32, CString) -> Int32

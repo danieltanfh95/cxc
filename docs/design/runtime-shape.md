@@ -26,9 +26,9 @@ A plugin manifests the runtime shape it needs. cxc emits a
 
 ```corvid
 def plugin:
-    name: String!         = "appkit"
-    version: SemVer!      = SemVer(0, 1, 0)
-    runtime_shape: RuntimeShape! = .main_runloop(worker_pool: 4)
+    name          : String!       :- "appkit"
+    version       : SemVer!       :- SemVer(0, 1, 0)
+    runtime_shape : RuntimeShape! :- .main_runloop(worker_pool: 4)
 
     foreign "appkit":
         symbol "ak_window_open"  -> (Int32, Int32, CString) -> Int32
