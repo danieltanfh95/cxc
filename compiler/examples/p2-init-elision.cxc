@@ -1,0 +1,21 @@
+# cycle-315 Phase 2 — `init -> X` with no `-> init` line.
+#
+# Shows an atom whose entry phase has no field-initialiser body. The
+# bare `-> init` line is elided; `init -> running` declares both the
+# entry and the chain.
+def Pinger:
+    init -> running
+    running <: tick -> end
+        :> done
+
+def main:
+    use console: Console
+    p: Pinger!
+
+    -> init
+        p => Pinger()
+    init -> waiting
+        p :> tick
+
+    waiting <: p.done -> end
+        console.write("ok")

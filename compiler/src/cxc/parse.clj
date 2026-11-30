@@ -3046,6 +3046,60 @@
             (:replace? n) (assoc :replace? true)))))
     body)))
 
+(defn- inject-implicit-entry-transition
+  "hickey-cycle-315 Phase 2 (2026-12-01) — elision of empty `-> init`.
+
+   When a def-atom body carries `init -> <phase>` transitions but no
+   explicit `-> init` entry, synthesize an empty implicit entry so
+   downstream passes (inject-init-staged-field-decls, build-atom-env,
+   lower-atom) see the same shape they do under the explicit form.
+
+   Scope. Elision fires only when the first named-source phase in
+   source order is exactly `init`. Any other first-named source leaves
+   the body untouched, which keeps the convention `init -> X` reading
+   unambiguously and avoids guessing the entry when a user names their
+   first phase something else.
+
+   No-op when an implicit-source entry already exists (user wrote
+   `-> init` with or without body). No-op when no `init`-source
+   transitions exist (nothing to anchor the entry to).
+
+   Introduced to support the sugar
+     def Batch(inputs: List of Input):
+         results :- ...
+         init -> done
+             |: results.ready
+   where the previously-required bare `-> init` line drops out when
+   its body is empty."
+  [def-node]
+  (let [body (:body def-node)
+        transitions (filter #(= :transition (:node %)) body)
+        has-implicit-entry?
+        (some #(and (= :implicit (get-in % [:source :kind]))
+                    (nil? (:receive %)))
+              transitions)
+        first-named-source
+        (some (fn [t]
+                (when (= :phase (get-in t [:source :kind]))
+                  (get-in t [:source :name])))
+              transitions)]
+    (if (or has-implicit-entry?
+            (nil? first-named-source)
+            (not= "init" first-named-source))
+      def-node
+      (let [entry-node {:node :transition
+                        :source {:kind :implicit}
+                        :receive nil
+                        :target first-named-source
+                        :body []}
+            ;; Insert before the first transition node so source order
+            ;; stays natural: the synthesized entry reads as if the
+            ;; author had written it before the first `init -> X` line.
+            [prefix-non-txn txn+rest]
+            (split-with #(not= :transition (:node %)) body)
+            new-body (vec (concat prefix-non-txn [entry-node] txn+rest))]
+        (assoc def-node :body new-body)))))
+
 (defn- inject-init-staged-field-decls
   "hickey-cycle-314 D3 / T17 (2026-11-30) — co-located field decl.
 
@@ -3958,6 +4012,7 @@
                 (seq ctor)
                 queue-cfg)
             (-> raw-def
+                inject-implicit-entry-transition
                 inject-init-staged-field-decls
                 promote-bound-colon-dash-fields-to-observables
                 (assoc :inferred-kind :agent))

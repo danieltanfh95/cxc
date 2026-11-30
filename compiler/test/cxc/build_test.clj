@@ -977,6 +977,10 @@
   (testing "atom-on-enter.cxc — `-> ready then: n => 100` fires during init, overrides data default"
     (expect-output "atom-on-enter" "100\n")))
 
+(deftest end-to-end-cycle-315-p2-init-elision
+  (testing "p2-init-elision.cxc — hickey-cycle-315 Phase 2: an atom whose `-> init` would be empty drops the bare keyword; `init -> running` alone declares the entry. Parser synthesizes an empty implicit entry when the first named-source phase is `init` and no implicit-source transition exists. Pinger has no `-> init` line; main uses the explicit shape (field init in init body) and verifies the full lifecycle still completes."
+    (expect-output "p2-init-elision" "ok\n")))
+
 (deftest end-to-end-atom-on-enter-self-field
   (testing "atom-on-enter-self-field.cxc — then: hp => max_hp reads sibling data field (unqualified → self ivar)"
     (expect-output "atom-on-enter-self-field" "30\n")))
