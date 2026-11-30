@@ -24,6 +24,8 @@
 ;; Client-side ops (resolved locally, no socket traffic):
 ;;   doc <Class>              ; show class layout from the shape sidecar
 ;;   doc <Class>.<selector>   ; show one arm's guard / arity / source line
+;;   browse                   ; show every class + arm in the program
+;;                            ; (whole-program tree from shape sidecar)
 ;;   eval <atom-id> <expr>    ; evaluate arithmetic / comparison expr against
 ;;                            ; the atom's field env (reads over server `read`)
 ;;   redef <src.cxc> <Cls> <sel>
@@ -203,6 +205,21 @@
                       (cons (str cls-name "." sel ":")
                             (map format-arm hit)))))))))
 
+(defn- browse-lookup [shape]
+  (if-not shape
+    "error: shape sidecar not found next to binary (did the binary get built by this cxc?)"
+    (let [atoms (:atoms shape)
+          main  (:main_atom shape)
+          header (str "program: " (:source shape)
+                      "  (main = " main ")")
+          rendered (map format-class-doc atoms)
+          marked   (map (fn [cls block]
+                          (if (= (:name cls) main)
+                            (str block "\n  [main atom]")
+                            block))
+                        atoms rendered)]
+      (str/join "\n\n" (cons header marked)))))
+
 (defn- help-text []
   (str/join
     "\n"
@@ -223,6 +240,7 @@
      "client ops:"
      "  doc <Class>                       ; class layout from shape sidecar"
      "  doc <Class>.<selector>            ; one arm's guard + source line"
+     "  browse                            ; whole-program tree (shape sidecar)"
      "  eval <atom-id> <expr>             ; expr over atom's field env"
      "  redef <src.cxc> <Cls> <sel>       ; rebuild + swap one method IMP"
      "  *e <atom-id>                      ; alias for last_error"
@@ -481,6 +499,7 @@
     "doc"                 (if-let [target (first args)]
                             (doc-lookup (find-shape sock-path) target)
                             "usage: doc <Class> OR doc <Class>.<selector>")
+    "browse"              (browse-lookup (find-shape sock-path))
     "eval"                (if (< (count args) 2)
                             "usage: eval <atom-id> <expr>"
                             (eval-expr sock-path (first args)
@@ -502,7 +521,7 @@
     nil))
 
 (defn- client-side? [op]
-  (contains? #{"help" "?" "quit" "exit" "q" "doc" "eval" "redef"} op))
+  (contains? #{"help" "?" "quit" "exit" "q" "doc" "browse" "eval" "redef"} op))
 
 (defn- normalize-op
   "Rewrite a few client-facing aliases to canonical server op names."

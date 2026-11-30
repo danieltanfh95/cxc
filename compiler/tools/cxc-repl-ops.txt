@@ -17,6 +17,7 @@ class-field-names
 class-method-names
 class-phase-names
 doc
+browse
 eval
 redef
 help
