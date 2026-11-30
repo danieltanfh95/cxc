@@ -764,6 +764,83 @@
               "or merge the bodies into one arm.")
          (first raw-txns))))))
 
+(defn- phase-chain-transition?
+  "hickey-cycle-314 D8 — `a -> b` sugar form: source is a named phase,
+   no receive glyph, no `|:` proposition guards, not a phase-swallow
+   shorthand (`a <: * -> b`).  The chain inlines into the preceding
+   transition's body at lower time without going through the bus."
+  [t]
+  (and (= :phase (get-in t [:source :kind]))
+       (nil? (:receive t))
+       (not (:phase-swallow? t))
+       (not (some #(= :proposition (:node %)) (:body t)))))
+
+(defn- resolve-phase-chains
+  "hickey-cycle-314 D8 (2026-11-30) — inline unconditional phase-chain
+   sugar transitions into preceding transitions that target the chain
+   source.
+
+   Input:  all transitions on an atom.
+   Output: transitions with chains inlined and chain-transition records
+           removed.
+
+   Rules:
+   - A `chain` transition is one matching `phase-chain-transition?`.
+   - Multiple chains sharing the same source phase are rejected
+     (ambiguous phase swap).
+   - For every non-chain transition T whose `:target` is a chain
+     source, T's `:body` gains the chain's body appended, and T's
+     `:target` becomes the chain's target.  Repeats on transitive
+     chains (`a -> b`, `b -> c` → T's target resolves to `c`).
+   - Cycles (e.g. `a -> b`, `b -> a`) are rejected.
+   - A chain source with no preceding transition targeting it is a
+     dead chain — the chain transition drops silently.  The atom's
+     initial phase is handled by `initial-phase-for` on the resolved
+     transitions; if the first-mentioned target is a chain source,
+     the rewrite flows through its preceding on-enter wildcard."
+  [atom-name transitions]
+  (let [chains      (filter phase-chain-transition? transitions)
+        non-chains  (remove phase-chain-transition? transitions)
+        src-of      (fn [t] (get-in t [:source :name]))
+        chain-map   (into {} (map (fn [c] [(src-of c)
+                                           {:target (:target c)
+                                            :body   (:body c)}])
+                                  chains))
+        dup-sources (->> chains
+                         (map src-of)
+                         frequencies
+                         (keep (fn [[s n]] (when (> n 1) s))))
+        _ (when (seq dup-sources)
+            (fail-user!
+             (str "atom `" atom-name "` has multiple phase-chain transitions "
+                  "from source phase `" (first dup-sources) "`. Each `a -> b` "
+                  "chain is unique per source. Pick one target, or add `<:` / "
+                  "`|:` to disambiguate.")
+             {:atom atom-name :duplicate-sources (vec dup-sources)}))
+        resolve-tgt (fn resolve-tgt [tgt acc-body seen]
+                      (if-let [c (get chain-map tgt)]
+                        (if (contains? seen tgt)
+                          (fail-user!
+                           (str "atom `" atom-name "` has a phase-chain cycle "
+                                "through `" tgt "` — `a -> b -> ... -> a` is "
+                                "not resolvable at compile time.")
+                           {:atom atom-name :cycle (conj seen tgt)})
+                          (recur (:target c)
+                                 (into acc-body (:body c))
+                                 (conj seen tgt)))
+                        {:target tgt :extra-body acc-body}))
+        rewrite-t   (fn [t]
+                      (if (contains? chain-map (:target t))
+                        (let [{:keys [target extra-body]}
+                              (resolve-tgt (:target t) [] #{})]
+                          (-> t
+                              (update :body #(into (vec %) extra-body))
+                              (assoc :target target)))
+                        t))]
+    (if (seq chains)
+      (mapv rewrite-t non-chains)
+      transitions)))
+
 (defn- build-atom-env
   "Build the atom-env from every top-level `def X:` — includes `main`
    whenever the program has any other user-declared atoms (so main can
@@ -941,6 +1018,14 @@
                                       (or (not (transition-is-handler-shape? t))
                                           (overlapping-wildcard? t)))
                                     raw-txns)
+             ;; hickey-cycle-314 D8 (2026-11-30) — phase-chain sugar.
+             ;; Resolve unconditional `a -> b` (source=phase, no receive,
+             ;; no proposition guards) by inlining the chain body into
+             ;; every preceding transition that targets `a`, then
+             ;; removing the chain from the transition list. No
+             ;; synthetic message is injected on the bus; the swap is
+             ;; a compile-time rewrite.
+             transitions   (resolve-phase-chains name transitions)
              observables   (def-atom-observables a)
              invariants    (def-atom-invariants a)
              use-caps      (def-atom-use-caps a)

@@ -64,23 +64,41 @@
   [t]
   (contains? #{"<:" "<|"} (get-in t [:receive :glyph])))
 
+(defn- phase-chain?
+  "hickey-cycle-314 D8 — `a -> b` sugar form. Explicit source phase,
+   no receive glyph, no `|:` guard. Resolved at lower time by inlining
+   into any preceding transition that targets `a`. Treated here as a
+   direct phase jump `a → b` for reachability analysis."
+  [t]
+  (and (= :phase (get-in t [:source :kind]))
+       (nil? (:receive t))
+       (not (:phase-swallow? t))
+       (not (some #(= :proposition (:node %)) (:body t)))))
+
 (defn- reachable-phases
-  "Follow receive arms from the entry phase to a fixed point. Guards
-   and message availability are conservatively treated as possible.
-   Self-sends in on-enter/then bodies use these same receive arms;
-   their message names are not direct phase jumps. `-> self` leaves
-   the phase unchanged, and wildcard sources apply in every phase."
+  "Follow receive arms AND phase-chain sugar from the entry phase to a
+   fixed point. Guards and message availability are conservatively
+   treated as possible. Self-sends in on-enter/then bodies use these
+   same receive arms; their message names are not direct phase jumps.
+   `-> self` leaves the phase unchanged, and wildcard sources apply in
+   every phase."
   [transitions initial]
   (loop [reachable #{initial}]
     (let [next-reachable
           (into reachable
                 (keep (fn [t]
-                        (when (and (message-triggered? t)
-                                   (not= "self" (:target t))
-                                   (or (= :wildcard (get-in t [:source :kind]))
-                                       (and (= :phase (get-in t [:source :kind]))
-                                            (contains? reachable
-                                                       (get-in t [:source :name])))))
+                        (when (and (not= "self" (:target t))
+                                   (or
+                                    ;; Message-triggered arms
+                                    (and (message-triggered? t)
+                                         (or (= :wildcard (get-in t [:source :kind]))
+                                             (and (= :phase (get-in t [:source :kind]))
+                                                  (contains? reachable
+                                                             (get-in t [:source :name])))))
+                                    ;; hickey-cycle-314 D8 phase chains
+                                    (and (phase-chain? t)
+                                         (contains? reachable
+                                                    (get-in t [:source :name])))))
                           (:target t))))
                 transitions)]
       (if (= reachable next-reachable)
