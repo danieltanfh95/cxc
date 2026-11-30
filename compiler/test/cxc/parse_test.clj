@@ -364,6 +364,18 @@
     (let [ast (p/parse "def Outcome:\n    case ok\n    case err\n\ndef main:\n    -> running\n        then:\n            let o: Outcome = Outcome.ok\n            o:\n                <: ok(let x): print(1)\n                <: *: print(0)\n")]
       (is (some? ast)))))
 
+(deftest hickey-cycle-314-pattern-position-let-is-optional
+  (testing "hickey-cycle-314 (2026-11-30) — pattern-position `let` is optional. `<: ok(x):` parses the same as `<: ok(let x):`. Legacy `let`-prefixed form stays legal during Phase A; Phase C hard-retires it."
+    ;; Positional binding without `let`
+    (let [ast (p/parse "def Outcome:\n    case ok\n    case err\n\ndef main:\n    -> running\n        then:\n            let o: Outcome = Outcome.ok\n            o:\n                <: ok(x): print(1)\n                <: *: print(0)\n")]
+      (is (some? ast)))
+    ;; Named binding without `let`
+    (let [ast (p/parse "def Outcome:\n    case ok(reason: String)\n    case err\n\ndef main:\n    -> running\n        then:\n            let o: Outcome = Outcome.ok(reason: \"hi\")\n            o:\n                <: ok(reason: r): print(1)\n                <: *: print(0)\n")]
+      (is (some? ast)))
+    ;; Legacy `let`-prefixed form still parses
+    (let [ast (p/parse "def Outcome:\n    case ok\n    case err\n\ndef main:\n    -> running\n        then:\n            let o: Outcome = Outcome.ok\n            o:\n                <: ok(let x): print(1)\n                <: *: print(0)\n")]
+      (is (some? ast)))))
+
 (deftest state-section-retired-in-def-atom
   (testing "`state:` section in a def-atom body is retired at v1.0 (class-body-collapse F67 L5). Parser emits a targeted migration diagnostic pointing at top-level field declarations instead of a generic fall-through error. Message updated 2026-08-30 to reflect `data:` header also being retired."
     (is-cxc-error #"`state:` section header is retired at v1.0" (p/parse "def main:\n    state:\n        count: Int = 0\n"))

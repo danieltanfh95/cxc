@@ -549,15 +549,27 @@
     [[] pos]))
 
 (defn- parse-dispatch-payload-binding
-  "Parse one payload binding entry inside `<: name(...)`:
-     `let x`             → positional  → {:field nil :as \"x\"}
-     `field: let x`      → named       → {:field \"field\" :as \"x\"}
-   Rejects bare idents / other shapes — dispatch patterns require
-   the `let` prefix so the reader sees discrimination-with-name-bind
-   as distinct from ordinary function-call argument passing."
+  "Parse one payload binding entry inside `<: name(...)` or `or T(...)`:
+     `x`                 → positional, bind      → {:field nil :as \"x\"}
+     `field: x`          → named, bind           → {:field \"field\" :as \"x\"}
+     `let x`             → positional, bind      → {:field nil :as \"x\"}  (legacy)
+     `field: let x`      → named, bind           → {:field \"field\" :as \"x\"}  (legacy)
+
+   hickey-cycle-314 (2026-11-30): pattern-position `let` retires. Pattern
+   position always binds, same as every ML-family language. The old
+   `let`-prefixed forms stay legal during Phase A migration; Phase C hard-
+   retires them."
   [tokens pos]
   (cond
-    ;; named form: `field: let x`
+    ;; named form (new): `field: x`
+    (and (at? tokens pos :ident)
+         (at? tokens (inc pos) :punct ":")
+         (at? tokens (+ pos 2) :ident))
+    (let [field (t-value (peek-tok tokens pos))
+          as-nm (t-value (peek-tok tokens (+ pos 2)))]
+      [{:field field :as as-nm} (+ pos 3)])
+
+    ;; named form (legacy, with `let`): `field: let x`
     (and (at? tokens pos :ident)
          (at? tokens (inc pos) :punct ":")
          (at? tokens (+ pos 2) :kw "let")
@@ -566,18 +578,23 @@
           as-nm (t-value (peek-tok tokens (+ pos 3)))]
       [{:field field :as as-nm} (+ pos 4)])
 
-    ;; positional form: `let x`
+    ;; positional form (legacy, with `let`): `let x`
     (and (at? tokens pos :kw "let")
          (at? tokens (inc pos) :ident))
     (let [as-nm (t-value (peek-tok tokens (inc pos)))]
       [{:field nil :as as-nm} (+ pos 2)])
 
+    ;; positional form (new): `x`
+    (at? tokens pos :ident)
+    (let [as-nm (t-value (peek-tok tokens pos))]
+      [{:field nil :as as-nm} (inc pos)])
+
     :else
     (fail! tokens pos
-           (str "F69 L4: expected `let <name>` or `<field>: let <name>` inside "
-                "a `<:` case pattern payload. Positional bindings without `let` "
-                "are not supported — spec §3.7.1 requires discrimination-with-"
-                "name-binding to be explicit."))))
+           (str "expected `<name>` or `<field>: <name>` inside a `<:` or `or` "
+                "case pattern payload. hickey-cycle-314: pattern position binds "
+                "by default; the `let` prefix is optional during Phase A and "
+                "retires in Phase C."))))
 
 (defn- parse-dispatch-pattern
   "Parse one L4a/b/c pattern:

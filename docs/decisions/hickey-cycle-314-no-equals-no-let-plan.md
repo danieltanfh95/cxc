@@ -1,6 +1,148 @@
 # hickey-cycle-314 — `-> init` phase, no `let`, no `=` in cxc source
 
-**Status: PLAN (2026-11-28). Phase A partially covered by existing grammar; blockers cataloged below. Phase B migration landed for 10 rosetta samples 2026-11-28.**
+**Status: RATIFIED 2026-11-30. Open design questions resolved; see §Ratified decisions. Scope expanded beyond the original plan: records, plugins, and observation bodies all adopt the new `name : Type :- value` form. Fields co-locate into `-> init`.**
+
+## Ratified decisions (2026-11-30)
+
+User-ratified on direct review. Supersedes the earlier "Open design questions" tentative defaults. Changes the grammar's reach beyond the original three-item plan.
+
+### Resulting glyph system
+
+One glyph per role, no overlap:
+
+| Shape | Role |
+|---|---|
+| `name : Type` | Schema declaration, no value yet |
+| `name : Type :- value` | Bound immutable value with explicit type (observation, record field, plugin field) |
+| `name :- value` | Bound immutable value, type inferred |
+| `name : Type => value` | Staged atom field, first appearance (inside `-> init`) |
+| `name => value` | Staged atom field, subsequent update (any transition) |
+| `=` | Equality in expressions ONLY |
+
+`=` loses every binding role. `let` loses every role.
+
+### D1. Collection literals in `=>` position gain field-type context
+
+`field => []` and `field => [v, v, v]` both infer the element type from the declared field type. Unblocks every empty / non-empty collection default. (Resolves Phase A blockers 1 + 2.)
+
+### D2. Non-main atoms become uniform with `def main:` via `-> init`
+
+Constructor synthesis walks `-> init` on every atom (including main) and partitions fields: fields staged in init are not ctor args. Fields present on the atom but not staged in init become required ctor args. No `def main:` carve-out, no new glyph. (Resolves Phase A blocker 3.)
+
+### D3. Fields co-locate into `-> init`
+
+Fields are introduced at their first `=>` site inside `-> init`, carrying the type annotation there. Schema block above the atom body retires for atoms.
+
+```
+def Counter:
+    -> init
+        n : Int    => 0
+        m : String => "hi"
+
+    running <: bump:
+        n => n + 1               # no re-typing on subsequent updates
+```
+
+Observations stay in the atom body outside init. Compiler two-passes: collect field types from init, then typecheck observations.
+
+Ctor-required fields stay in the ctor signature (`def Counter(start: Int):`). Optional/nil-until-set fields stage nil explicitly (`result : Result? => nil`). Every atom reaches a fully-initialized state before any user arm runs.
+
+### D4. Observation body uses `:-` as connector, not `=`
+
+```
+# Before
+total :- Int! = self.xs.seq().fold(0, (acc, x) => acc + x)
+
+# After
+total : Int! :- self.xs.seq().fold(0, (acc, x) => acc + x)
+```
+
+Multi-line body:
+
+```
+word_for(n: Int) : String! :-
+    ||: n % 3 == 0 : "Fizz" |?: ""
+```
+
+Type-inferred shortform retained: `combined :- fizz + buzz`.
+
+### D5. Record fields adopt `:-`
+
+Records are immutable by construction. Carve-out of `= default` retires. Uniform shape with observations and plugin fields.
+
+```
+# Before
+record Point:
+    x: Int = 0
+    y: Int = 0
+
+# After
+record Point:
+    x : Int :- 0
+    y : Int :- 0
+```
+
+### D6. Plugin manifest fields adopt `:-`
+
+Same reasoning as D5. All 48 sites migrate.
+
+```
+# After
+def plugin:
+    name    : String! :- "foo"
+    version : SemVer! :- SemVer(0, 1, 0)
+    compat  : VersionRange! :- VersionRange(SemVer(0,1,0), SemVer(1,0,0))
+```
+
+### D7. Pattern-position `let` retires
+
+`parse.clj:555-580` has a stale design comment predating this cycle. Commit removes the constraint, migrates ~6 call sites.
+
+```
+# Before
+or IOError(reason: let m):
+    "<missing>"
+
+# After
+or IOError(reason: m):
+    "<missing>"
+```
+
+### D8. Phase-chain sugar ships with guarded branching
+
+Unconditional:
+
+```
+init -> running
+    self :> tick
+```
+
+Guarded one-line-per-arrow:
+
+```
+init -> running |: config.ok
+init -> failed  |: not config.ok
+```
+
+Multi-arm `||:` form (reuses existing dispatch glyph):
+
+```
+init:
+    ||: config.ok : -> running
+    |?:           : -> failed
+```
+
+All three desugar to direct phase-swap at compile time (no synthetic message on the bus, no trace noise).
+
+### D9. Observations during `-> init` re-derive on every read
+
+Pre-staging reads see schema defaults (nil for ref types, 0 for Int). No runtime guard; user disciplines by staging sources before reading derived values.
+
+### D10. Q9 (`alias` in `sort_by` comparators) still unresolved
+
+Scope pass runs separately. Blocker before Phase C hard-retires statement-position `let`.
+
+
 
 Three co-landing grammar changes that together clear the last imperative-reading glyphs out of cxc:
 
