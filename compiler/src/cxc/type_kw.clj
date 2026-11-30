@@ -142,6 +142,16 @@
    ;; .flat_map / .reduce / .to_list / .to_set. Mangled prefix shares
    ;; the single-inner recipe with List and Set.
    "Seq"  "_Cxc_SeqOf"
+   ;; hickey-cycle-315 (2026-11-30) — `Stream of T` surfaces the
+   ;; existing internal stream machinery (`:>` emit, `<: other.event`
+   ;; subscribe, `collect-stream-shapes`) as a first-class value type.
+   ;; Backed by an ObjC wrapper class holding a per-source subscription
+   ;; and a payload queue; terminates when the source atom reaches
+   ;; `end` or the stream's `.take_until` predicate fires. `.map`,
+   ;; `.filter`, `.take_while`, `.take_until`, `.reduce` compose at
+   ;; the stream layer; the compiler fuses chains into a single
+   ;; per-event arm at lowering.
+   "Stream" "_Cxc_StreamOf"
    "Ptr"  "_Cxc_Ptr_"})
 
 (defn cxc-type->c
@@ -291,7 +301,7 @@
        ;; direct `Seq of T` field declarations (and observable /
        ;; handler params) so this branch has to render the pointer
        ;; type the same way the parallel branches do.
-      (contains? #{"List" "Map" "Set" "Seq"} (:outer ty-node))
+      (contains? #{"List" "Map" "Set" "Seq" "Stream"} (:outer ty-node))
       (str (base-type-name ty-node) " *")
 
       (= "Ptr" (:outer ty-node))
@@ -346,7 +356,8 @@
                        :else
                        (fail-nyi! (str "base-type-name: `" outer
                                        " of ...` — only `List of T`, "
-                                       "`Map of (K, V)`, `Set of T`, and "
+                                       "`Map of (K, V)`, `Set of T`, "
+                                       "`Stream of T`, and "
                                        "`Ptr of T` (FFI) supported")
                                   ty-node)))
     (fail-nyi! (str "base-type-name: unknown type-node " (:node ty-node)) ty-node)))
