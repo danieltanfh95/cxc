@@ -4,9 +4,10 @@ def Cell:
 
 def main:
     use console: Console
-    cells: List of Cell = []
+    -> init
+        cells : List of Cell => []
 
-    -> running
+    init -> running
         then:
             let min_x: Cell = cells.seq().min_by(c => c.x) ?? Cell(x: -1, y: -1)
             let max_x: Cell = cells.seq().max_by(c => c.x) ?? Cell(x: -2, y: -2)

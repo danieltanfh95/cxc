@@ -3,8 +3,8 @@ def Pinger:
     idle <: ping -> self
 
 def main:
-    p: Pinger! = Pinger()
     -> boot
+        let p: Pinger! = Pinger()
         print("hello")
         p :> ping()
     -> end

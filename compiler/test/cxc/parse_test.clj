@@ -310,7 +310,7 @@
 
 (deftest f69-l3-class-sugar-retired
   (testing "F69 L3 — `class Foo:` as a top-level declaration keyword is retired at v1.0."
-    (is-cxc-error #"F69 L3: `class Counter:` sugar retired" (p/parse "class Counter:\n    n: Int = 0\n"))))
+    (is-cxc-error #"F69 L3: `class Counter:` sugar retired" (p/parse "class Counter:\n    n: Int :- 0\n"))))
 
 (deftest f69-l5-switch-statement-retired
   (testing "F69 L5 — statement-position `switch <expr>: case ...` is retired at v1.0 (spec §3.7 rewrite: expression-position `<:` receive-glyph replaces). Parser emits a targeted rewrite hint pointing at the `<:` block form."
@@ -322,7 +322,7 @@
 
 (deftest wildcard-unification-star-target-retired
   (testing "2026-08-26 wildcard unification — `-> *` transition target is retired; `-> self` replaces it. Target-`*` was self-reference (stay in current phase), not wildcard-match; unifying `*` as wildcard-only removes the overload. Users get a parse-time migration hint."
-    (is-cxc-error #"transition target `\*` is retired" (p/parse "def A:\n    n: Int = 0\n\n    -> running\n\n    * <: tick(msg: Int) -> *\n        then: return n\n"))))
+    (is-cxc-error #"transition target `\*` is retired" (p/parse "def A:\n    n: Int :- 0\n\n    -> running\n\n    * <: tick(msg: Int) -> *\n        then: return n\n"))))
 
 (deftest wildcard-unification-star-in-case-pattern-parses
   (testing "2026-08-26 wildcard unification — `<: *:` parses as a wildcard case pattern (was `<: _:` pre-unification). Same `:kind :wildcard` AST node; only the surface symbol changed."
@@ -382,8 +382,8 @@
 
 (deftest state-section-retired-in-def-atom
   (testing "`state:` section in a def-atom body is retired at v1.0 (class-body-collapse F67 L5). Parser emits a targeted migration diagnostic pointing at top-level field declarations instead of a generic fall-through error. Message updated 2026-08-30 to reflect `data:` header also being retired."
-    (is-cxc-error #"`state:` section header is retired at v1.0" (p/parse "def main:\n    state:\n        count: Int = 0\n"))
-    (is-cxc-error #"class-body-collapse F67 L5" (p/parse "def main:\n    state:\n        count: Int = 0\n"))))
+    (is-cxc-error #"`state:` section header is retired at v1.0" (p/parse "def main:\n    state:\n        count: Int :- 0\n"))
+    (is-cxc-error #"class-body-collapse F67 L5" (p/parse "def main:\n    state:\n        count: Int :- 0\n"))))
 
 (deftest state-section-retired-in-record
   (testing "`state:` section in a record body is also retired — records are immutable, all fields sit at def-body top level with no wrapping header."
@@ -497,7 +497,7 @@ def main:
   (testing "arm-head propositions must precede `then:`"
     (is-cxc-error #"arm-head `\|:` proposition must appear before `then:`"
          (p/parse "def main:
-    n: Int = 0
+    n: Int :- 0
 
     -> running
 
@@ -531,11 +531,11 @@ def main:
 
 (deftest f67-l4-function-keyword-in-def-atom-body-retired
   (testing "F67 L4 — `function` keyword inside a def-atom body retires with `methods:`; free functions still live at module scope."
-    (is-cxc-error #"F67 L4.*`function` keyword" (p/parse "def M:\n    n: Int = 0\n    function bumped(self) -> Int:\n        return n\n"))))
+    (is-cxc-error #"F67 L4.*`function` keyword" (p/parse "def M:\n    n: Int :- 0\n    function bumped(self) -> Int:\n        return n\n"))))
 
 (deftest f67-l4-def-method-form-in-def-atom-body-retired
   (testing "F67 L4 — spec-canonical `def name(args)` method form inside a class body retires."
-    (is-cxc-error #"F67 L4.*method form" (p/parse "def M:\n    n: Int = 0\n    def bumped(self) -> Int:\n        return n\n"))))
+    (is-cxc-error #"F67 L4.*method form" (p/parse "def M:\n    n: Int :- 0\n    def bumped(self) -> Int:\n        return n\n"))))
 
 (deftest f37-l6b-class-function-parses-to-class-function-node-inside-def-body
   (testing "F37 L6b — `class function name(params) -> RetType: body` inside a def body parses to `:class-function` (spec §3.4.6 static-fn shape). Params, return type, body preserved. `class` is an :ident (not reserved) followed by `:kw \"function\"` — the parser detects the pair BEFORE the F67 L4 `function` rejection arm so class-functions don't trip that diagnostic."
@@ -783,8 +783,7 @@ def main:
   (testing "F68 L2 — `def Foo:` mixing `case` markers with fields/observables/transitions is rejected — enums are a closed case set."
     (is-cxc-error #"F68 L2.*mixes `case` markers with other body items"
          (first-node (str "def Color:\n"
-                          "    case red\n"
-                          "    n: Int = 0\n")))))
+                          "    case red\n    -> init\n        n : Int => 0\n")))))
 
 (deftest f68-l3-extend-without-class-word-parses
   (testing "F68 L3 — `extend Foo:` (no `class` word) parses to the same `:extend-class` AST node as `extend Foo:`."
@@ -828,8 +827,7 @@ def main:
   (testing "L5 — protocol signatures cannot be mixed with concrete state."
     (is-cxc-error #"signature-only protocol.*mixes protocol declarations"
          (first-node (str "def Bad:\n"
-                          "    op() :- Int\n"
-                          "    n: Int = 0\n")))))
+                          "    op() :- Int\n    -> init\n        n : Int => 0\n")))))
 
 (deftest l5-accepts-surface-hard-retired
   (testing "L5 / D3 — both the `accepts:` header and `accepts name(...)` body dispatch hard-fail with the signature-only migration."
@@ -883,8 +881,7 @@ def main:
   (testing "F67 L4c — `replace` inside a non-extension class body has no shadow target; parser rejects with §3.3.2 rule-4 pointer."
     (is-cxc-error #"`replace` modifier.*only meaningful.*`extend"
          (first-node
-          (str "def Widget:\n"
-               "    n: Int = 0\n"
+          (str "def Widget:\n    -> init\n        n : Int => 0\n"
                "    replace bumped() :- n + 1\n")))))
 
 (deftest f9-l3-extend-class-with-header-conforms
@@ -1182,8 +1179,8 @@ def main:
 
 (deftest f18-l1prime-landing-2-transition-let-clause-hard-rejected
   (testing "F18 L1' Landing 2 (2026-08-24) — the transition `let:` sub-block is hard-retired. Attempting to parse it fires a targeted rejection naming the successor (statement-form `let <name> = <expr>` inside `then:`) and the spec anchor (§2.5). Mirrors F70 I3's `reject-do-clause!` shape."
-    (is-cxc-error #"`let:` transition sub-block is retired" (p/parse "def X:\n    n: Int = 0\n\n    -> alive\n\n    alive <: bump -> alive\n        let: k: 5\n        then: n => n + k\n"))
-    (is-cxc-error #"let <name> = <expr>" (p/parse "def X:\n    n: Int = 0\n\n    -> alive\n\n    alive <: bump -> alive\n        let: k: 5\n        then: n => n + k\n"))))
+    (is-cxc-error #"`let:` transition sub-block is retired" (p/parse "def X:\n    n: Int :- 0\n\n    -> alive\n\n    alive <: bump -> alive\n        let: k: 5\n        then: n => n + k\n"))
+    (is-cxc-error #"let <name> = <expr>" (p/parse "def X:\n    n: Int :- 0\n\n    -> alive\n\n    alive <: bump -> alive\n        let: k: 5\n        then: n => n + k\n"))))
 
 (deftest f18-l1prime-landing-2-statement-form-let-in-then-clause-lands
   (testing "F18 L1' Landing 2 — the successor shape (statement-form `let x = expr` inside a `then:` clause) parses cleanly. Same visibility scope (bindings visible to subsequent `then:` stmts and field updates); no separate clause-order concern (let-stmt is a statement inside `then:` `:stmts`, not a distinct clause)."
@@ -1210,7 +1207,7 @@ def main:
 
 (deftest f18-l1prime-landing-2-inline-transition-let-clause-hard-rejected
   (testing "F18 L1' Landing 2 — the inline (single-line) shape `let: k: 5` also hard-rejects. Coverage for the second dispatch site in `parse-transition-body` (inline branch); pairs with the indented-body branch coverage above."
-    (is-cxc-error #"`let:` transition sub-block is retired" (p/parse "def X:\n    n: Int = 0\n\n    -> alive\n\n    alive <: bump -> alive\n        let: k: 5\n"))))
+    (is-cxc-error #"`let:` transition sub-block is retired" (p/parse "def X:\n    n: Int :- 0\n\n    -> alive\n\n    alive <: bump -> alive\n        let: k: 5\n"))))
 
 ;; ============================================================================
 ;; F70 Surface Facelift — I3 / I5 / I6 regression tests
@@ -1326,7 +1323,7 @@ def main:
 
 (deftest f70-i3-stage3-do-clause-rejected
   (testing "F70 I3 Stage 3 (2026-08-19) — the `do:` transition sub-block is retired. Parser emits a targeted diagnostic pointing at the `then:` migration; the diagnostic explains that `then:` accepts side-effect statements alongside field updates."
-    (is-cxc-error #"`do:` transition sub-block is retired" (p/parse "def A:\n    n: Int = 0\n\n    -> alive\n\n    alive <: bump -> alive\n        do: :> notified\n"))))
+    (is-cxc-error #"`do:` transition sub-block is retired" (p/parse "def A:\n    n: Int :- 0\n\n    -> alive\n\n    alive <: bump -> alive\n        do: :> notified\n"))))
 
 (deftest f70-i5-stage3-brace-payload-rejected
   (testing "F70 I5 Stage 3 (2026-08-19) — message-payload braces `{name: Type}` are retired. Parser emits a targeted diagnostic pointing at the parens form; content-dispatch keeps payload-parens distinguishable from call-parens by first-token shape."
@@ -1501,11 +1498,11 @@ def main:
 
 (deftest r7-def-plugin-rejects-ctor-params
   (testing "R7 PR-3 — `def plugin(x: Int):` is a compile error (manifest is data, not a constructor)"
-    (is-cxc-error #"R7: `def plugin:` manifest cannot take ctor params" (p/parse "def plugin(x: Int):\n    name: String = \"x\"\n"))))
+    (is-cxc-error #"R7: `def plugin:` manifest cannot take ctor params" (p/parse "def plugin(x: Int):\n    name: String :- \"x\"\n"))))
 
 (deftest r7-def-plugin-rejects-transitions
   (testing "R7 PR-3 — non-field body content in `def plugin:` is a compile error"
-    (is-cxc-error #"R7: `def plugin:` body admits only fields" (p/parse "def plugin:\n    name: String = \"x\"\n    -> ready\n"))))
+    (is-cxc-error #"R7: `def plugin:` body admits only fields" (p/parse "def plugin:\n    name: String :- \"x\"\n    -> ready\n"))))
 
 (deftest r7-def-plugin-foreign-block-symbol
   (testing "R7 PR-4 — `foreign \"libc\":` with `symbol` entry parses into :foreign-blocks"
@@ -1569,7 +1566,7 @@ def main:
   (testing "A — Corvid types outside the auto-mappable set (primitives + String!) fail at parse with a message pointing at the explicit long form as the fallback. `List of T` is outside today's set."
     (is-cxc-error #"A: `as` clause on foreign symbol `foo`"
                   (p/parse (str "def plugin Libc:\n"
-                                "    name: String! = \"libc\"\n"
+                                "    name: String! :- \"libc\"\n"
                                 "    foreign \"libc\":\n"
                                 "        symbol \"foo\" as foo_(xs: List of Int!) -> Int\n")))))
 
@@ -1666,7 +1663,7 @@ def main:
   (testing "CB-1 — unknown entry kind lists `callback` in the error"
     (is-cxc-error #"callback"
                   (p/parse (str "def plugin:\n"
-                                "    name: String = \"x\"\n"
+                                "    name: String :- \"x\"\n"
                                 "    foreign \"appkit\":\n"
                                 "        bogus \"ak_prep\" -> () -> Int32\n")))))
 
@@ -1788,26 +1785,26 @@ def main:
 
 (deftest track-c2-queue-bounded-parses-and-attaches-to-def-atom
   (testing "Track C/2 — `def X(queue: bounded(100)):` parses; the def-atom node carries `:queue-config {:kind :bounded :capacity 100}` and is stamped as `:agent` kind even without explicit ctor params (queue: is itself an agent-intent signal)."
-    (let [n (first-node "def R(queue: bounded(100)):\n    n: Int! = 0\n    * <: ping -> self\n        then: n => n + 1\n")]
+    (let [n (first-node "def R(queue: bounded(100)):\n    -> init\n        n : Int! => 0\n    * <: ping -> self\n        then: n => n + 1\n")]
       (is (= :def-atom (:node n)))
       (is (= :agent (:inferred-kind n)))
       (is (= {:kind :bounded :capacity 100} (:queue-config n))))))
 
 (deftest track-c2-queue-unbounded-parses-explicit-default
   (testing "Track C/2 — explicit `queue: unbounded` parses to `{:kind :unbounded}`. Useful for readability (making the default explicit) even though it's a no-op behaviorally."
-    (let [n (first-node "def R(queue: unbounded):\n    n: Int! = 0\n    * <: ping -> self\n        then: n => n + 1\n")]
+    (let [n (first-node "def R(queue: unbounded):\n    -> init\n        n : Int! => 0\n    * <: ping -> self\n        then: n => n + 1\n")]
       (is (= {:kind :unbounded} (:queue-config n))))))
 
 (deftest track-c2-queue-followed-by-ordinary-ctor-params
   (testing "Track C/2 — `queue:` must be first in the header when present, but ordinary ctor params may follow after `,`. Verifies both `:queue-config` and `:ctor-params` coexist."
-    (let [n (first-node "def R(queue: bounded(8), initial: Int):\n    n: Int! = initial\n    * <: ping -> self\n        then: n => n + 1\n")]
+    (let [n (first-node "def R(queue: bounded(8), initial: Int):\n    -> init\n        n : Int! => initial\n    init -> idle\n    * <: ping -> self\n        then: n => n + 1\n")]
       (is (= {:kind :bounded :capacity 8} (:queue-config n)))
       (is (= 1 (count (:ctor-params n))))
       (is (= "initial" (get-in n [:ctor-params 0 :name]))))))
 
 (deftest track-c2-queue-non-positive-capacity-rejected
   (testing "Track C/2 — `bounded(0)` and `bounded(-1)` are rejected at parse time. A bounded mailbox with zero or negative capacity is meaningless — user probably meant `unbounded` or a real capacity."
-    (is-cxc-error #"Track C/2: `queue: bounded\(0\)` requires a positive capacity" (p/parse "def R(queue: bounded(0)):\n    n: Int! = 0\n    * <: ping -> self\n        then: n => n + 1\n"))))
+    (is-cxc-error #"Track C/2: `queue: bounded\(0\)` requires a positive capacity" (p/parse "def R(queue: bounded(0)):\n    * <: ping -> self\n        then: n => n + 1\n"))))
 
 (deftest track-c2-queue-on-non-agent-def-rejected
   (testing "Track C/2 — `queue:` is agent-only. When the body's structural detection picks a non-agent kind (e.g. protocol via signature-only members) the C/2 check fires with a targeted diagnostic. Protocols / records / enums have no mailbox — `queue:` would be a vestigial attachment."
@@ -1815,7 +1812,7 @@ def main:
 
 (deftest track-c2-queue-unknown-discipline-rejected
   (testing "Track C/2 — only `bounded(N)` and `unbounded` are recognized disciplines today. `queue: sliding(4)` etc. fail with a targeted diagnostic listing the two accepted forms."
-    (is-cxc-error #"Track C/2: `queue:` expects `bounded\(N\)` or `unbounded`" (p/parse "def R(queue: sliding(4)):\n    n: Int! = 0\n    * <: ping -> self\n        then: n => n + 1\n"))))
+    (is-cxc-error #"Track C/2: `queue:` expects `bounded\(N\)` or `unbounded`" (p/parse "def R(queue: sliding(4)):\n    * <: ping -> self\n        then: n => n + 1\n"))))
 
 (deftest g-or-arm-inline-single-stmt-body-accepted
   (testing "G (2026-11-20, hickey-cycle-270) — inline single-statement body on the same line as `or <Pattern>:` is accepted. Prior Track B/1 restriction landed without a cited rationale; removed as part of the streamline-candidates pass. Block form still parses."
@@ -1992,12 +1989,12 @@ def main:
 
       (testing "`|?:` before any `||:` arm is rejected with the fallback-without-conditional diagnostic"
         (is-cxc-error #"fallback requires at least one preceding"
-                      (p/parse "def Thing:\n    n: Int! = 0\n    word :- String!\n        |?: \"always\"\n")))
+                      (p/parse "def Thing:\n    n: Int! :- 0\n    word :- String!\n        |?: \"always\"\n")))
 
       (testing "`||:` arm after `|?:` is rejected as misordering"
         (is-cxc-error #"must be the terminal arm"
-                      (p/parse "def Thing:\n    n: Int! = 0\n    word :- String!\n        ||: n > 0 : \"a\" |?: \"b\" ||: n < 0 : \"c\"\n")))
+                      (p/parse "def Thing:\n    n: Int! :- 0\n    word :- String!\n        ||: n > 0 : \"a\" |?: \"b\" ||: n < 0 : \"c\"\n")))
 
       (testing "second `|?:` after a `|?:` is rejected as misordering"
         (is-cxc-error #"must be the terminal arm"
-                      (p/parse "def Thing:\n    n: Int! = 0\n    word :- String!\n        ||: n > 0 : \"a\" |?: \"b\" |?: \"c\"\n"))))))
+                      (p/parse "def Thing:\n    n: Int! :- 0\n    word :- String!\n        ||: n > 0 : \"a\" |?: \"b\" |?: \"c\"\n"))))))

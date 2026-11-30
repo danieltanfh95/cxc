@@ -1,8 +1,9 @@
 def main:
     use console: Console
-    ss:  List of String = ["alpha", "beta", "gamma"]
-    bs:  List of Bool   = [true, false, true]
+    -> init
+        ss : List of String => ["alpha", "beta", "gamma"]
+        bs : List of Bool => [true, false, true]
 
-    -> running
+    init -> running
         ss.for_each(s => console.write(s.uppercase()))
         bs.for_each(b => console.write(b.to_string()))

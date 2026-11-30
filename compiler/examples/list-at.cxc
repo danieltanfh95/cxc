@@ -4,10 +4,11 @@ def Pair:
 
 def main:
     use console: Console
-    xs: List of Int  = [10, 20, 30]
-    ps: List of Pair = [Pair(x: 1, y: 10), Pair(x: 2, y: 20)]
+    -> init
+        xs : List of Int => [10, 20, 30]
+        ps : List of Pair => [Pair(x: 1, y: 10), Pair(x: 2, y: 20)]
 
-    -> running
+    init -> running
             # In-range lookups.
         console.write((xs.at(0) ?? -1).to_string())
         console.write((xs.at(2) ?? -1).to_string())

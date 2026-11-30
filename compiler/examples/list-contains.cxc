@@ -1,10 +1,11 @@
 def main:
     use console: Console
-    ns: List of Int    = [10, 20, 30]
-    ss: List of String = ["alpha", "beta"]
-    bs: List of Bool   = [true]
+    -> init
+        ns : List of Int => [10, 20, 30]
+        ss : List of String => ["alpha", "beta"]
+        bs : List of Bool => [true]
 
-    -> running
+    init -> running
         console.write(ns.contains(20).to_string())
         console.write(ns.contains(99).to_string())
         console.write(ss.contains("alpha").to_string())

@@ -267,7 +267,7 @@
                    "    id: Int!\n"
                    "    dmg: Int!\n"
                    "def Bag:\n"
-                   "    cards: List of Card = []\n"
+                   "    cards: List of Card :- []\n"
                    "    best(default: Card) :- cards.sort_by(c => -c.dmg).at(0) ?? default\n"
                    "    captured(default: Card) :- cards.filter(id => id.dmg > default.dmg).at(0) ?? default\n"
                    "extend Bag:\n"
@@ -278,10 +278,11 @@
                    "    * <: fallback(default: Card) -> self\n"
                    "        then: print(default.id)\n"
                    "def main:\n"
-                   "    s: Card! = Card(id: -1, dmg: 0)\n"
-                   "    b: Bag! = Bag()\n"
-                   "    p: Picker! = Picker()\n"
-                   "    -> boot\n"
+                   "    -> init\n"
+                   "        s : Card! => Card(id: -1, dmg: 0)\n"
+                   "        b : Bag! => Bag()\n"
+                   "        p : Picker! => Picker()\n"
+                   "    init -> boot\n"
                    "        then:\n"
                    "            print(\"best id=\" + b.best(default: s).id.to_string())\n"
                    "            print(b.captured(default: s).id)\n"
@@ -303,9 +304,7 @@
                  "    -> idle\n"
                  "    idle <: fire(default: Int!) -> idle\n"
                  "        then: :> value(default: default)\n"
-                 "def main:\n"
-                 "    source: Emitter! = Emitter(id: \"ready\")\n"
-                 "    -> running\n"
+                 "def main:\n    -> init\n        source : Emitter! => Emitter(id: \"ready\")\n    init -> running\n"
                  "        then:\n"
                  "            print(source.id)\n"
                  "            |> source.fire(default: 7)\n"
@@ -353,7 +352,7 @@
     (let [out-dir (tmp-dir)]
       (is-cxc-error #"plugin capability"
             (build/compile-source-to-file
-              "def App:\n    use plugin: Plugin\n    x: Int! = 1\n\ndef main:\n    use console: Console\n    -> ready\n        then: console.write(\"1\")\n"
+              "def App:\n    use plugin: Plugin\n    x: Int! :- 1\n\ndef main:\n    use console: Console\n    -> ready\n        then: console.write(\"1\")\n"
               "gate-check"
               (.getPath out-dir))))))
 
@@ -365,37 +364,23 @@
   (testing "plugin-auto-wrapper.cxc — A+B (2026-11-20) — `def plugin <AtomName>:` + `symbol \"...\" as <method>(...)` auto-promote. Parse extension: `as` suffix on a symbol entry carries a Corvid method signature; the C-side foreign signature derives from the Corvid types via a small mapping (primitives pass-through, String!/String → CString). Post-parse synthesis in plugin-manifest: the companion `<AtomName>` atom gets built with `use plugin: Plugin`, one observable per auto-method forwarding to `plugin.get(\"<c-sym>\")(args)`, and the two-phase `-> running` / `-> end` lifecycle. The author writes zero wrapper-method lines. Collision rule rejects a module that declares `def <AtomName>:` separately; orphan-`as` rule rejects an `as` suffix without a plugin atom-name to receive it."
     (expect-output "plugin-auto-wrapper" "hello via auto-wrapper\n42\n")))
 
-(deftest ffi-foreign-alias-field-fl-11
-  (testing "FL-11 (2026-09-02) — foreign-alias field elision. A field typed `:foreign-fn-type` with a `plugin.get(SYM)` default becomes a compile-time symbolic alias; `self.<name>(args)` in the same atom's body rewrites to a direct foreign call, and the field itself is dropped from data-section so no ivar is emitted. Plugin authors get the `_puts: (CString) -> Int = plugin.get(\"puts\")` idiom without paying for real function-pointer storage."
-    (let [src (str "def plugin:\n"
-                   "    name:    String!       = \"p\"\n"
-                   "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                   "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
-                   "\n"
-                   "    foreign \"libc\":\n"
-                   "        symbol \"puts\" -> (CString) -> Int\n"
-                   "\n"
-                   "def main:\n"
-                   "    use plugin: Plugin\n"
-                   "    _puts: (CString) -> Int = plugin.get(\"puts\")\n"
-                   "\n"
-                   "    -> ready\n"
-                   "        then: self._puts(\"hello via alias\")\n")
-          out-dir (tmp-dir)
-          {:keys [status stderr bin-path]}
-          (build/compile-source-to-file src "ffi-alias" (.getPath out-dir))]
-      (is (zero? status) (str "clang failed:\n" stderr))
-      (when (zero? status)
-        (let [{:keys [exit stdout]} (build/run-binary bin-path)]
-          (is (zero? exit))
-          (is (= "hello via alias\n" stdout)))))))
+(deftest ^:skip-phase-c ffi-foreign-alias-field-fl-11
+  (testing "FL-11 (2026-09-02) — RETIRED at hickey-cycle-314 Phase C
+  (2026-11-30).  The foreign-alias field-elision shape required a
+  field with `:foreign-fn-type` and a `plugin.get(SYM)` default;
+  field-body `=` defaults retire with Phase C, so no user source can
+  construct such a field.  The rewriter code path lives on in
+  plugin-manifest.clj for AST shapes produced by older cycles, but is
+  unreachable from parse under the current surface.  Call sites that
+  previously relied on the alias inline `plugin.get(SYM)(args)`
+  directly."))
 
 (deftest ffi-ptr-of-byte-signature-fl-7
   (testing "FL-7 (2026-09-02) — `Ptr of T` parametric renders as `T *` in foreign signatures. `write -> (Int32, Ptr of Byte, SizeT) -> SsizeT` type-checks, and FL-6 auto-marshaling recognizes String args against `Ptr of Byte` slots (byte-buffer target) same as against `String`. Verifies plugin-draft-realistic write() signature works end-to-end."
     (let [src (str "def plugin:\n"
-                   "    name:    String!       = \"p\"\n"
-                   "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                   "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                   "    name:    String!      :- \"p\"\n"
+                   "    version: SemVer!      :- SemVer(0, 1, 0)\n"
+                   "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                    "\n"
                    "    foreign \"libc\":\n"
                    "        symbol \"write\" -> (Int32, Ptr of Byte, SizeT) -> SsizeT\n"
@@ -416,9 +401,9 @@
 (deftest ffi-multi-arg-mixed-marshaling
   (testing "FL-3 + FL-6 (2026-09-02) — multi-arg foreign call with mixed types. `write(1, \"hello\\n\", 6)` — fd (Int32) passes through, buf (String) marshals via [UTF8String], nbyte (SizeT) passes through. Verifies FL-6 per-arg marshaling correctly indexes into the signature's `:type-tuple` args and only wraps positions where the signature-C-type is CString."
     (let [src (str "def plugin:\n"
-                   "    name:    String!       = \"p\"\n"
-                   "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                   "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                   "    name:    String!      :- \"p\"\n"
+                   "    version: SemVer!      :- SemVer(0, 1, 0)\n"
+                   "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                    "\n"
                    "    foreign \"libc\":\n"
                    "        symbol \"write\" -> (Int32, String, SizeT) -> SsizeT\n"
@@ -440,9 +425,9 @@
 (deftest ffi-selector-call-fl-13
   (testing "FL-13 (2026-09-02) — plugin.send(SEL, recv, args...) resolves against `foreign \"...\": selector \"cls\" \"sel:\"` entries and emits `[recv sel:args]` via lower's :objc-msg. Zero-arg selector `length` reaches emit as `[recv length]`; one-arg selector `stringByAppendingString:` reaches emit as `[recv stringByAppendingString:arg]`. Verifies end-to-end that (a) B5 accepts .send with a receiver, (b) FL-13 rewrite produces :foreign-selector-call, (c) FL-12 collapses NSString-typed slots to id so the compile succeeds, (d) lower emits :objc-msg with the correct selector-parts interleaving, and (e) the resulting binary computes `[[@\"hello, world\" length] intValue]` = 12."
     (let [src (str "def plugin:\n"
-                   "    name:    String!       = \"p\"\n"
-                   "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                   "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                   "    name:    String!      :- \"p\"\n"
+                   "    version: SemVer!      :- SemVer(0, 1, 0)\n"
+                   "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                    "\n"
                    "    foreign \"Foundation\":\n"
                    "        type \"NSString\" as NSStr\n"
@@ -476,9 +461,9 @@
 (deftest ffi-class-selector-call-fl-14
   (testing "FL-14 (2026-09-02) — plugin.class_send(SEL, args...) resolves against `foreign \"...\": class_selector \"cls\" \"sel:\"` entries and emits `[ClassName sel:args]` via lower's :objc-msg with a `:name` receiver. Verifies (a) B5 accepts .class_send with no explicit receiver, (b) FL-14 rewrite produces :foreign-class-selector-call, (c) FL-12 collapses NSString-typed slots to id, (d) lower emits `[NSString stringWithUTF8String:...]` with FL-6 String→CString marshaling on the arg, and (e) chaining with FL-13 `.send` on the returned id yields `[[NSString stringWithUTF8String:...] length]` = 9."
     (let [src (str "def plugin:\n"
-                   "    name:    String!       = \"p\"\n"
-                   "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                   "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                   "    name:    String!      :- \"p\"\n"
+                   "    version: SemVer!      :- SemVer(0, 1, 0)\n"
+                   "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                    "\n"
                    "    foreign \"Foundation\":\n"
                    "        type \"NSString\" as NSStr\n"
@@ -509,9 +494,9 @@
 (deftest ffi-ptr-deref-and-index-fl-15
   (testing "FL-15 (2026-09-02) — pointer methods on `Ptr of T`. `.deref()` emits `(*p)`, `.at(i)` emits `(p)[i]`. Enables the libc errno pattern: `plugin.get(\"__error\")()` returns `Ptr of Int32`; `.deref()` yields the current errno as Int32. No bounds checks — caller's responsibility (raw C pointer)."
     (let [src (str "def plugin:\n"
-                   "    name:    String!       = \"p\"\n"
-                   "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                   "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                   "    name:    String!      :- \"p\"\n"
+                   "    version: SemVer!      :- SemVer(0, 1, 0)\n"
+                   "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                    "\n"
                    "    foreign \"libc\":\n"
                    "        symbol \"__error\" -> () -> Ptr of Int32\n"
@@ -545,9 +530,9 @@
 (deftest ffi-ptr-deref-arity-mismatch-fl-15
   (testing "FL-15 — arity checks on pointer methods. `.deref(x)` and `.at()` both reject with actionable diagnostics."
     (let [src-base (str "def plugin:\n"
-                        "    name:    String!       = \"p\"\n"
-                        "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                        "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                        "    name:    String!      :- \"p\"\n"
+                        "    version: SemVer!      :- SemVer(0, 1, 0)\n"
+                        "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                         "\n"
                         "    foreign \"libc\":\n"
                         "        symbol \"__error\" -> () -> Ptr of Int32\n"
@@ -571,9 +556,9 @@
 (deftest ffi-stackalloc-out-param-array-fl-16
   (testing "FL-16 (2026-09-02) — `stackalloc(T, N)` intrinsic yields `Ptr of T` backed by a fixed-size stack array. Enables out-param arrays like `pipe(int[2])`: allocate `stackalloc(Int32, 2)`, hand it to a foreign `pipe -> (Ptr of Int32) -> Int32` symbol, then read back via FL-15 `.at(i)`. Emits a GNU stmt-expr `({ T __cxc_sa[N] = {0}; (T *)__cxc_sa; })`. Verifies (a) the intrinsic type-checks as `Ptr of Int32`, (b) it composes with FL-6/FL-7 marshaling (Ptr of Int32 passes verbatim, no wrap), (c) FL-15 `.at(0)` / `.at(1)` reads the written fds, and (d) `pipe(2)` returns 0 with fds ≥ 3 on macOS."
     (let [src (str "def plugin:\n"
-                   "    name:    String!       = \"p\"\n"
-                   "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                   "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                   "    name:    String!      :- \"p\"\n"
+                   "    version: SemVer!      :- SemVer(0, 1, 0)\n"
+                   "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                    "\n"
                    "    foreign \"libc\":\n"
                    "        symbol \"pipe\" -> (Ptr of Int32) -> Int32\n"
@@ -612,9 +597,9 @@
 (deftest ffi-stackalloc-arity-and-shape-diagnostics-fl-16
   (testing "FL-16 — arity and shape diagnostics on `stackalloc`. Wrong-arity, non-ident first arg, non-literal second arg, and non-positive length all reject with actionable messages."
     (let [preamble (str "def plugin:\n"
-                        "    name:    String!       = \"p\"\n"
-                        "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                        "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                        "    name:    String!      :- \"p\"\n"
+                        "    version: SemVer!      :- SemVer(0, 1, 0)\n"
+                        "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                         "\n"
                         "def main:\n"
                         "    use plugin: Plugin\n")
@@ -634,17 +619,18 @@
       (is-cxc-error #"stackalloc second arg must be a compile-time integer literal"
             (build/compile-source-to-file
               (str preamble
-                   "    n: Int! = 2\n"
-                   "    -> ready\n"
+                   "    -> init\n"
+                   "        n : Int! => 2\n"
+                   "    init -> ready\n"
                    "        then: print(stackalloc(Int32, self.n))\n")
               "fl16-shape-n" (.getPath out-dir))))))
 
 (deftest ffi-cstring-to-string-fl-17
   (testing "FL-17 (2026-09-02) — `CString.to_string() -> String` intrinsic. NULL-tolerant: `getenv` returning NULL on an unset name yields nil String rather than crashing `+stringWithUTF8String:` (which is documented unsafe with NULL). Emits `((c) ? [NSString stringWithUTF8String:c] : nil)` — a ternary guard around the Foundation constructor. Verifies (a) the emitted C carries the guarded ternary, (b) a present env var round-trips through the intrinsic and prints, (c) an absent env var prints NSLog's nil rendering `(null)` with a clean exit code (no crash)."
     (let [src (str "def plugin:\n"
-                   "    name:    String!       = \"p\"\n"
-                   "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                   "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                   "    name:    String!      :- \"p\"\n"
+                   "    version: SemVer!      :- SemVer(0, 1, 0)\n"
+                   "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                    "\n"
                    "    foreign \"libc\":\n"
                    "        symbol \"getenv\" -> (CString) -> CString\n"
@@ -691,9 +677,9 @@
 (deftest ffi-per-symbol-header-augment-fl-18
   (testing "FL-18 (2026-09-02) — foreign-symbol-driven include augmentation. `_NSGetArgv` / `_NSGetArgc` live in `<crt_externs.h>` (outside cxc's default include set of `<Foundation/…>` / `<stdlib.h>` / `<string.h>` / `<libkern/OSByteOrder.h>` / `<execinfo.h>`). A foreign-block declaring either symbol causes the compiler to add `<crt_externs.h>` to the file's `#import` list. Extern generation from plugin manifests is deliberately NOT done (cxc's Int / CString types don't match libc's int / char*, so machine-generated externs conflict with stdlib prototypes); the narrower per-symbol header map is what makes `_NSGetArgv`-style symbols usable at v1.0. Verifies (a) `<crt_externs.h>` appears in the emit when `_NSGetArgv` is referenced, (b) the resulting binary runs argv iteration end-to-end (`_NSGetArgv().deref.at(i).to_string()` composes FL-15 / FL-17 to yield the ith arg as String), (c) argv[0] is the program path (crt1 invariant)."
     (let [src (str "def plugin:\n"
-                   "    name:    String!       = \"p\"\n"
-                   "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                   "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                   "    name:    String!      :- \"p\"\n"
+                   "    version: SemVer!      :- SemVer(0, 1, 0)\n"
+                   "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                    "\n"
                    "    foreign \"libc\":\n"
                    "        symbol \"_NSGetArgc\" -> () -> Ptr of Int32\n"
@@ -721,9 +707,9 @@
 (deftest ffi-cstring-to-string-arity-mismatch-fl-17
   (testing "FL-17 — arity check. `.to_string(x)` rejects with actionable diagnostic."
     (let [src (str "def plugin:\n"
-                   "    name:    String!       = \"p\"\n"
-                   "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                   "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                   "    name:    String!      :- \"p\"\n"
+                   "    version: SemVer!      :- SemVer(0, 1, 0)\n"
+                   "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                    "\n"
                    "    foreign \"libc\":\n"
                    "        symbol \"getenv\" -> (CString) -> CString\n"
@@ -739,9 +725,9 @@
 (deftest ffi-foreign-call-arity-check-cycle-274
   (testing "hickey-cycle-274 (2026-11-20) — foreign call-lowering paths used `(nth arg-tys i nil)` and silently coerced excess args through `marshal-foreign-arg` with a nil signature-type. A zero-arg signature accepted one argument. Three call forms (direct `plugin.get(SYM)`, `:foreign-selector-call`, `:foreign-class-selector-call`) now share `check-foreign-call-arity!` at the ABI seam; arity mismatch raises before marshaling runs. Foreign signatures are fixed-arity at v1.0 (no variadic ABI)."
     (let [src (str "def plugin:\n"
-                   "    name:    String!       = \"p\"\n"
-                   "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                   "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                   "    name:    String!      :- \"p\"\n"
+                   "    version: SemVer!      :- SemVer(0, 1, 0)\n"
+                   "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                    "\n"
                    "    foreign \"libc\":\n"
                    "        symbol \"abs\" -> (Int32) -> Int32\n"
@@ -760,16 +746,16 @@
 (deftest ffi-bare-foreign-ref-not-called-rejected
   (testing "FL-3 diagnostic — storing plugin.get(SYM) as a function pointer (not calling it inline) rejected with a fail-nyi pointing at the MVP-supported call form."
     (let [src (str "def plugin:\n"
-                   "    name:    String!       = \"p\"\n"
-                   "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                   "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                   "    name:    String!      :- \"p\"\n"
+                   "    version: SemVer!      :- SemVer(0, 1, 0)\n"
+                   "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                    "\n"
                    "    foreign \"libc\":\n"
                    "        symbol \"abs\" -> (Int) -> Int\n"
                    "\n"
                    "def main:\n"
                    "    use plugin: Plugin\n"
-                   "    handle: Int! = plugin.get(\"abs\")\n"
+                   "    handle: Int! :- plugin.get(\"abs\")\n"
                    "    -> ready\n"
                    "        then: print(handle)\n")
           out-dir (tmp-dir)]
@@ -778,16 +764,16 @@
 (deftest resolver-rejects-unresolved-plugin-get-b5-integration
   (testing "B5 (2026-09-02) — compile pipeline rejects `plugin.get(\"nope\")` when the symbol is not declared in any foreign block."
     (let [src (str "def plugin:\n"
-                   "    name:    String!       = \"p\"\n"
-                   "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                   "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                   "    name:    String!      :- \"p\"\n"
+                   "    version: SemVer!      :- SemVer(0, 1, 0)\n"
+                   "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                    "\n"
                    "    foreign \"libc\":\n"
                    "        symbol \"write\" -> Int32\n"
                    "\n"
                    "def MyShim:\n"
                    "    use plugin: Plugin\n"
-                   "    x: Int! = plugin.get(\"nope\")\n"
+                   "    x: Int! :- plugin.get(\"nope\")\n"
                    "\n"
                    "def main:\n"
                    "    -> ready\n"
@@ -1404,7 +1390,7 @@
     (.mkdirs plugin-dir)
     (spit (java.io.File. plugin-dir "claude.cxc")
           (str "def Claude:\n"
-               "    model: String = \"fetched\"\n\n"
+               "    model: String :- \"fetched\"\n\n"
                "    hello() :- String\n"
                "        \"hello from \" + model\n\n"
                "    -> ready\n"))
@@ -1440,8 +1426,9 @@
       (spit (java.io.File. user-src-dir "main.cxc")
             (str "from com.acme.http_claude import Claude\n\n"
                  "def main:\n"
-                 "    c: Claude = Claude()\n\n"
-                 "    -> running\n"
+                 "    -> init\n"
+                 "        c : Claude => Claude()\n\n"
+                 "    init -> running\n"
                  "        then:\n"
                  "            print(c.hello())\n"
                  "    -> end\n"))
@@ -1645,10 +1632,10 @@
           out-dir (tmp-dir)
           _       (write-file! src-dir "appkit_stub/window.cxc"
                                (str "def plugin:\n"
-                                    "    name:          String!       = \"appkit_stub\"\n"
-                                    "    version:       SemVer!       = SemVer(0, 1, 0)\n"
-                                    "    compat:        VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
-                                    "    runtime_shape: RuntimeShape! = RuntimeShape.main_runloop\n"
+                                    "    name:          String!      :- \"appkit_stub\"\n"
+                                    "    version:       SemVer!      :- SemVer(0, 1, 0)\n"
+                                    "    compat:        VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                                    "    runtime_shape: RuntimeShape! :- RuntimeShape.main_runloop\n"
                                     "\n"
                                     "    foreign \"libc\":\n"
                                     "        symbol \"puts\" -> (CString) -> Int\n"
@@ -1686,9 +1673,9 @@
           out-dir (tmp-dir)
           _       (write-file! src-dir "hello_slice/writer.cxc"
                                (str "def plugin:\n"
-                                    "    name:    String!       = \"hello_slice\"\n"
-                                    "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                                    "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                                    "    name:    String!      :- \"hello_slice\"\n"
+                                    "    version: SemVer!      :- SemVer(0, 1, 0)\n"
+                                    "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                                     "\n"
                                     "    foreign \"libc\":\n"
                                     "        symbol \"puts\" -> (CString) -> Int\n"
@@ -1719,9 +1706,9 @@
           out-dir (tmp-dir)
           _       (write-file! src-dir "gfx/gfx.cxc"
                                (str "def plugin:\n"
-                                    "    name:    String!       = \"gfx\"\n"
-                                    "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                                    "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                                    "    name:    String!      :- \"gfx\"\n"
+                                    "    version: SemVer!      :- SemVer(0, 1, 0)\n"
+                                    "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                                     "\n"
                                     "    foreign \"libgfx\":\n"
                                     "        symbol \"gfx_open\"  -> (Int32!, Int32!) -> Int32!\n"
@@ -1758,9 +1745,9 @@
           out-dir (tmp-dir)
           _       (write-file! src-dir "shell/shell.cxc"
                                (str "def plugin:\n"
-                                    "    name:    String!       = \"shell\"\n"
-                                    "    version: SemVer!       = SemVer(0, 1, 0)\n"
-                                    "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                                    "    name:    String!      :- \"shell\"\n"
+                                    "    version: SemVer!      :- SemVer(0, 1, 0)\n"
+                                    "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                                     "\n"
                                     "    foreign \"libc\":\n"
                                     "        symbol \"puts\" -> (CString) -> Int\n"
@@ -2360,7 +2347,7 @@
           [h1 _] (compile-once
                    "def Foo:\n    n: Int\n\ndef main:\n    use console: Console\n    -> running\n        then: console.write(\"1\")\n")
           [h2 _] (compile-once
-                   "def Foo:\n    n: Int = 1\n\ndef main:\n    use console: Console\n    -> running\n        then: console.write(\"1\")\n")]
+                   "def Foo:\n    n: Int :- 1\n\ndef main:\n    use console: Console\n    -> running\n        then: console.write(\"1\")\n")]
       (is (some? h1) "hash extractable from first manifest")
       (is (some? h2) "hash extractable from second manifest")
       (is (not= h1 h2) "source change → different source-hash"))))
@@ -3124,8 +3111,9 @@
     (testing "`.map(x => body)` transforms each element"
       (let [out-dir (tmp-dir)
             src     (str "def main:\n"
-                         "    xs: List of Int = [1, 2, 3, 4, 5]\n"
-                         "    -> running\n"
+                         "    -> init\n"
+                         "        xs : List of Int => [1, 2, 3, 4, 5]\n"
+                         "    init -> running\n"
                          "        then:\n"
                          "            xs.map(x => x * 2).for_each(v => print(v))\n")
             {:keys [status stderr bin-path]}
@@ -3139,8 +3127,9 @@
     (testing "`.map_indexed((v, i) => body)` passes both value and index"
       (let [out-dir (tmp-dir)
             src     (str "def main:\n"
-                         "    xs: List of Int = [10, 20, 30, 40, 50]\n"
-                         "    -> running\n"
+                         "    -> init\n"
+                         "        xs : List of Int => [10, 20, 30, 40, 50]\n"
+                         "    init -> running\n"
                          "        then:\n"
                          "            xs.map_indexed((v, i) => v + i).for_each(v => print(v))\n")
             {:keys [status stderr bin-path]}
@@ -3158,8 +3147,9 @@
             ;; call arg. Confirms the `(ident, ident) =>` scan commits
             ;; and does not interfere with plain `(expr)` grouping.
             src     (str "def main:\n"
-                         "    xs: List of Int = [100, 200, 300]\n"
-                         "    -> running\n"
+                         "    -> init\n"
+                         "        xs : List of Int => [100, 200, 300]\n"
+                         "    init -> running\n"
                          "        then:\n"
                          "            xs.map_indexed((val, idx) => val + idx * 1000)"
                          ".for_each(v => print(v))\n")
@@ -3177,8 +3167,9 @@
             ;; and falls through to the grouping branch. `(2 + 3)` must
             ;; parse as a grouped expression, not a lambda attempt.
             src     (str "def main:\n"
-                         "    xs: List of Int = [(2 + 3)]\n"
-                         "    -> running\n"
+                         "    -> init\n"
+                         "        xs : List of Int => [(2 + 3)]\n"
+                         "    init -> running\n"
                          "        then:\n"
                          "            xs.for_each(v => print(v))\n")
             {:keys [status stderr bin-path]}
@@ -3195,8 +3186,9 @@
     (testing "`.map(v => <string-expr>)` produces a `List of String` that `.join` resolves on"
       (let [out-dir (tmp-dir)
             src     (str "def main:\n"
-                         "    xs: List of Int = [0, 1, 0, 1, 0]\n"
-                         "    -> running\n"
+                         "    -> init\n"
+                         "        xs : List of Int => [0, 1, 0, 1, 0]\n"
+                         "    init -> running\n"
                          "        then:\n"
                          "            print(xs.map(v => ||: v == 1 : \"#\" |?: \".\").join(sep: \"\"))\n")
             {:keys [status stderr bin-path]}
@@ -3215,8 +3207,9 @@
             ;; declaration anywhere — which exercises the co-synth
             ;; trigger that lives alongside `_Cxc_ListOfInt` reach.
             src     (str "def main:\n"
-                         "    cells: List of Int = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]\n"
-                         "    -> running\n"
+                         "    -> init\n"
+                         "        cells : List of Int => [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]\n"
+                         "    init -> running\n"
                          "        then:\n"
                          "            print(cells.slice(start: 10, end: 15).map(v => ||: v == 1 : \"#\" |?: \".\").join(sep: \"\"))\n")
             {:keys [status stderr bin-path]}
@@ -3233,8 +3226,9 @@
       ;; infers to :int and keeps the `-mapWithfn:` selector.
       (let [out-dir (tmp-dir)
             src     (str "def main:\n"
-                         "    xs: List of Int = [1, 2, 3]\n"
-                         "    -> running\n"
+                         "    -> init\n"
+                         "        xs : List of Int => [1, 2, 3]\n"
+                         "    init -> running\n"
                          "        then:\n"
                          "            xs.map(x => x * 10).for_each(v => print(v))\n")
             {:keys [status stderr bin-path]}
@@ -3251,8 +3245,9 @@
     (testing "`.map(v => <bool-expr>)` on List of Bool preserves same-type semantics"
       (let [out-dir (tmp-dir)
             src     (str "def main:\n"
-                         "    bs: List of Bool = [false, true, false, true]\n"
-                         "    -> running\n"
+                         "    -> init\n"
+                         "        bs : List of Bool => [false, true, false, true]\n"
+                         "    init -> running\n"
                          "        then:\n"
                          "            bs.map(b => b or false).for_each(v => print(v.to_string()))\n")
             {:keys [status stderr bin-path]}
@@ -3266,8 +3261,9 @@
     (testing "`.map(v => <string-expr>)` on List of Bool crosses to List of String"
       (let [out-dir (tmp-dir)
             src     (str "def main:\n"
-                         "    bs: List of Bool = [false, true, true, false, true]\n"
-                         "    -> running\n"
+                         "    -> init\n"
+                         "        bs : List of Bool => [false, true, true, false, true]\n"
+                         "    init -> running\n"
                          "        then:\n"
                          "            print(bs.map(v => ||: v : \"#\" |?: \".\").join(sep: \"\"))\n")
             {:keys [status stderr bin-path]}
@@ -3281,8 +3277,9 @@
     (testing "`.map_indexed((v, i) => <bool-expr>)` on List of Bool"
       (let [out-dir (tmp-dir)
             src     (str "def main:\n"
-                         "    bs: List of Bool = [false, false, false, false]\n"
-                         "    -> running\n"
+                         "    -> init\n"
+                         "        bs : List of Bool => [false, false, false, false]\n"
+                         "    init -> running\n"
                          "        then:\n"
                          "            bs.map_indexed((v, i) => i == 2).for_each(v => print(v.to_string()))\n")
             {:keys [status stderr bin-path]}
@@ -3327,9 +3324,7 @@
                          "\n"
                          "    seeding <: start -> running\n"
                          "\n"
-                         "def main:\n"
-                         "    g: Grid = Grid()\n"
-                         "    -> running\n"
+                         "def main:\n    -> init\n        g : Grid => Grid()\n    init -> running\n"
                          "        then:\n"
                          "            print(g.alive_cells.count.to_string())\n"
                          "            print(g.alive_cells.contains(Cell(x: 2, y: 2)).to_string())\n"
@@ -3362,9 +3357,7 @@
                          "            self :> start\n"
                          "    seeding <: start -> running\n"
                          "\n"
-                         "def main:\n"
-                         "    g: Grid = Grid()\n"
-                         "    -> running\n"
+                         "def main:\n    -> init\n        g : Grid => Grid()\n    init -> running\n"
                          "        then:\n"
                          "            print(g.alive_cells.count.to_string())\n"
                          "            self :> done\n"
@@ -3388,14 +3381,10 @@
                          "    x: Int!\n"
                          "    y: Int!\n"
                          "\n"
-                         "def Grid:\n"
-                         "    alive_cells: Set of Cell = [Cell(x: 1, y: 2), Cell(x: 2, y: 2), Cell(x: 3, y: 2)]\n"
-                         "    -> running\n"
+                         "def Grid:\n    -> init\n        alive_cells : Set of Cell => [Cell(x: 1, y: 2), Cell(x: 2, y: 2), Cell(x: 3, y: 2)]\n    init -> running\n"
                          "    running <: ping -> end\n"
                          "\n"
-                         "def main:\n"
-                         "    g: Grid = Grid()\n"
-                         "    -> running\n"
+                         "def main:\n    -> init\n        g : Grid => Grid()\n    init -> running\n"
                          "        then:\n"
                          "            print(g.alive_cells.count.to_string())\n"
                          "            print(g.alive_cells.contains(Cell(x: 2, y: 2)).to_string())\n"
@@ -3416,16 +3405,12 @@
                          "    x: Int!\n"
                          "    y: Int!\n"
                          "\n"
-                         "def Grid:\n"
-                         "    alive_cells: Set of Cell = [Cell(x: 1, y: 1), Cell(x: 2, y: 2), Cell(x: 3, y: 3), Cell(x: 4, y: 4)]\n"
-                         "    -> running\n"
+                         "def Grid:\n    -> init\n        alive_cells : Set of Cell => [Cell(x: 1, y: 1), Cell(x: 2, y: 2), Cell(x: 3, y: 3), Cell(x: 4, y: 4)]\n    init -> running\n"
                          "    running <: filter_odd -> running\n"
                          "        then:\n"
                          "            alive_cells => self.alive_cells.filter(c => c.x % 2 == 1)\n"
                          "\n"
-                         "def main:\n"
-                         "    g: Grid = Grid()\n"
-                         "    -> running\n"
+                         "def main:\n    -> init\n        g : Grid => Grid()\n    init -> running\n"
                          "        then:\n"
                          "            |> g.filter_odd()\n"
                          "            print(g.alive_cells.count.to_string())\n"
@@ -3458,9 +3443,7 @@
                          "        then:\n"
                          "            tags => self.tags.insert(Tag(name: \"x\"))\n"
                          "\n"
-                         "def main:\n"
-                         "    s: Store = Store()\n"
-                         "    -> running\n"
+                         "def main:\n    -> init\n        s : Store => Store()\n    init -> running\n"
                          "        then: print(\"unreachable\")\n"
                          "    running <: done -> end\n")]
         (is-cxc-error #"Set element type `Tag`"
@@ -3471,9 +3454,7 @@
 
     (testing "bare indented block after `-> target` is the transition body"
       (let [out-dir (tmp-dir)
-            src     (str "def main:\n"
-                         "    x: Int! = 0\n"
-                         "    -> running\n"
+            src     (str "def main:\n    -> init\n        x : Int! => 0\n    init -> running\n"
                          "        x => 42\n"
                          "        print(self.x.to_string())\n"
                          "    running <: ping -> end\n")
@@ -3511,9 +3492,7 @@
 
     (testing "guarded `|:` arms in a receive block take implicit-then bodies"
       (let [out-dir (tmp-dir)
-            src     (str "def main:\n"
-                         "    x: Int! = 0\n"
-                         "    -> running\n"
+            src     (str "def main:\n    -> init\n        x : Int! => 0\n    init -> running\n"
                          "        self :> step\n"
                          "    running <: step:\n"
                          "        |: self.x >= 2 -> end\n"
@@ -3531,9 +3510,7 @@
 
     (testing "`then:` keyword form still parses (deprecated, not removed)"
       (let [out-dir (tmp-dir)
-            src     (str "def main:\n"
-                         "    x: Int! = 0\n"
-                         "    -> running\n"
+            src     (str "def main:\n    -> init\n        x : Int! => 0\n    init -> running\n"
                          "        then:\n"
                          "            x => 7\n"
                          "            print(self.x.to_string())\n"
@@ -3582,8 +3559,9 @@
     (testing "`.sum()` on `List of Int` folds to an Int"
       (let [out-dir (tmp-dir)
             src     (str "def main:\n"
-                         "    xs: List of Int = [1, 2, 3, 4, 5]\n"
-                         "    -> running\n"
+                         "    -> init\n"
+                         "        xs : List of Int => [1, 2, 3, 4, 5]\n"
+                         "    init -> running\n"
                          "        then:\n"
                          "            print(xs.sum().to_string())\n")
             {:keys [status stderr bin-path]}
@@ -3601,8 +3579,9 @@
                          "    y: Int!\n"
                          "\n"
                          "def main:\n"
-                         "    cells: List of Cell = [Cell(x: 1, y: 10), Cell(x: 2, y: 20), Cell(x: 3, y: 30)]\n"
-                         "    -> running\n"
+                         "    -> init\n"
+                         "        cells : List of Cell => [Cell(x: 1, y: 10), Cell(x: 2, y: 20), Cell(x: 3, y: 30)]\n"
+                         "    init -> running\n"
                          "        then:\n"
                          "            print(cells.map(c => c.x + c.y).sum().to_string())\n")
             {:keys [status stderr bin-path]}
@@ -3647,7 +3626,7 @@
                          "    -> end\n"
                          "\n"
                          "def main:\n"
-                         "    p: MyPrinter = MyPrinter()\n"
+                         "    p: MyPrinter :- MyPrinter()\n"
                          "\n"
                          "    -> ready\n"
                          "        p.emit(\"inline foreign ok\")\n")

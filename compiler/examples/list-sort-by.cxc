@@ -4,7 +4,8 @@ def Card:
 
 def main:
     use console: Console
-    hand: List of Card = [
+    -> init
+        hand : List of Card => [
         Card(name: "Big",    coin: 6),
         Card(name: "Small",  coin: 1),
         Card(name: "Medium", coin: 3),
@@ -12,6 +13,6 @@ def main:
         Card(name: "Large",  coin: 4)
     ]
 
-    -> running
+    init -> running
         let sorted: List of Card = hand.sort_by(c => c.coin)
         sorted.for_each(c => console.write(c.name.to_string()))

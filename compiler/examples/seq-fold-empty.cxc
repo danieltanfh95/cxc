@@ -1,7 +1,8 @@
 def main:
     use console: Console
-    xs: List of Int = []
+    -> init
+        xs : List of Int => []
 
-    -> running
+    init -> running
         let total = xs.seq().fold(42, (acc, x) => acc + x)
         console.write(total.to_string())

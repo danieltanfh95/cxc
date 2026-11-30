@@ -3,9 +3,10 @@ def Box(v: Int!):
 
 def main:
     use console: Console
-    xs: List of Box = [Box(v: 10), Box(v: 20), Box(v: 30)]
+    -> init
+        xs : List of Box => [Box(v: 10), Box(v: 20), Box(v: 30)]
 
-    -> running
+    init -> running
         console.write(xs.count.to_string())
         let b1 = xs.at(1)
         console.write(b1.v.to_string())

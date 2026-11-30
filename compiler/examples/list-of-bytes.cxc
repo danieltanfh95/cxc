@@ -1,6 +1,7 @@
 def main:
     use console: Console
-    xs: List of Bytes = ["aa".to_bytes(), "bbb".to_bytes(), "cccc".to_bytes()]
+    -> init
+        xs : List of Bytes => ["aa".to_bytes(), "bbb".to_bytes(), "cccc".to_bytes()]
 
-    -> running
+    init -> running
         xs.for_each(bs => console.write(bs.length.to_string()))

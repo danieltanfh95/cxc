@@ -1,7 +1,8 @@
 def main:
     use console: Console
-    xs: List of String = ["ant", "bee", "cat", "dog"]
+    -> init
+        xs : List of String => ["ant", "bee", "cat", "dog"]
 
-    -> running
+    init -> running
         let count = xs.seq().fold(0, (acc, _) => acc + 1)
         console.write(count.to_string())

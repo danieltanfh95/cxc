@@ -1,8 +1,9 @@
 def main:
     use console: Console
-    xs: List of Int = [1, 2, 3, 4, 5]
+    -> init
+        xs : List of Int => [1, 2, 3, 4, 5]
 
-    -> running
+    init -> running
         let ys: List of Int = xs.append(6)
         let evens: List of Int = xs.filter(x => x % 2 == 0)
         let large: List of Int = ys.filter(x => x > 3)

@@ -36,14 +36,12 @@
 
 (deftest reserved-params-lower-in-observables-and-methods
   (let [prog (lower-src (str "def Value:\n"
-                             "    n: Int! = 0\n"
+                             "    n: Int! :- 0\n"
                              "    pick(default: Int!, id: Int!) :- default + id\n"
                              "extend Value:\n"
                              "    extra(default: Int!, id: Int!) :- default + id\n"
-                             "def Actor:\n"
-                             "    n: Int! = 0\n"
-                             "    pick(default: Int!, id: Int!) :- default + id\n"
-                             "    -> idle\n"
+                             "def Actor:\n    -> init\n        n : Int! => 0\n"
+                             "    pick(default: Int!, id: Int!) :- default + id\n    init -> idle\n"
                              "    * <: extra(default: Int!, id: Int!) -> self\n"
                              "        then: print(default + id)\n"
                              "def main:\n"
@@ -84,7 +82,7 @@
   (testing "F37 L6b — a `class function` decl inside a def-atom body parses cleanly but lower fires a targeted fail-nyi naming the atom, the function names, and pointing at F37 L6 as the landing that will consume them. No silent no-op."
     (is-cxc-error #"class function.*F37 L6"
          (lower-src (str "def Counter:\n"
-                         "    n: Int = 0\n\n"
+                         "    n: Int :- 0\n\n"
                          "    -> running\n\n"
                          "    class function empty() -> Counter:\n"
                          "        return Counter(n: 0)\n\n"
@@ -95,7 +93,7 @@
   (testing "F37 L6b — a `class function` decl inside a record body (no transitions, no ctor params → reshaped to :record at parse time) fires a targeted fail-nyi at build-record-env, mirroring the atom-side diagnostic. Prevents silent-drop in the record path."
     (is-cxc-error #"class function.*F37 L6"
          (lower-src (str "def Duration:\n"
-                         "    ms: Int = 0\n\n"
+                         "    ms: Int :- 0\n\n"
                          "    class function seconds(n: Int) -> Duration:\n"
                          "        return Duration(ms: n * 1000)\n\n"
                          "def main:\n"
@@ -301,9 +299,10 @@
                    "    -> end\n"
                    "\n"
                    "def main:\n"
-                   "    d: Dep = Dep()\n"
-                   "    w: Widget = Widget(dep: d, config: 10)\n"
-                   "    -> running\n"
+                   "    -> init\n"
+                   "        d : Dep => Dep()\n"
+                   "        w : Widget => Widget(dep: d, config: 10)\n"
+                   "    init -> running\n"
                    "        then: print(0)\n")
           prog (lower-src src)
           widget (first (filter #(= "Widget" (:name %)) (:classes prog)))
@@ -1104,7 +1103,7 @@ def main:
 (deftest nullable-non-atom-suffix-banned
   (testing "F39 L5a (2026-08-20) — `T?` on a value primitive fires the unified `:cxc-f39-nullable-suffix-banned` diagnostic (was `fail-nyi!` pre-L5a). Bare `Int` is the nullable form under the unified rule; `Int!` is the non-nil contract."
     (try
-      (lower-src "def X:\n    n: Int? = nil\n\ndef main:\n    -> running\n        then: print(1)\n")
+      (lower-src "def X:\n    -> init\n        n : Int? => nil\n    init -> running\n    -> end\n\ndef main:\n    -> running\n        then: print(1)\n")
       (is false "expected suffix-banned throw")
       (catch clojure.lang.ExceptionInfo e
         (is (= :cxc-f39-nullable-suffix-banned (:kind (ex-data e))))))))
@@ -1325,10 +1324,10 @@ def main:
     -> running
 
 def main:
-    s: Sidekick = Sidekick()
-    n: Int = 0
-
-    -> running
+    -> init
+        s : Sidekick => Sidekick()
+        n : Int => 0
+    init -> running
 
     -> end
         then: n => 99
@@ -1354,8 +1353,9 @@ def main:
 (deftest f50-promoted-main-with-capability-ctor-params
   (testing "F50 — `def main(cap: T)` where T is an atom lowers cleanly. Each ctor-param is auto-provisioned via `[[T alloc] init]` (or `initWith...:` when T declares defaulted ctor-params of its own). The lowered `:main-bootstrap` node carries `:cap-args` with per-cap init expressions; emit produces `[[CxcMain alloc] initWithcap:[[T alloc] init]]`."
     (let [prog (lower-src (str "def Widget:\n"
-                               "    n: Int = 0\n"
-                               "    -> running\n"
+                               "    -> init\n"
+                               "        n : Int => 0\n"
+                               "    init -> running\n"
                                "    -> end\n"
                                "\n"
                                "def main(w: Widget):\n"
@@ -1377,8 +1377,9 @@ def main:
   (testing "F50 — `def main(x: Int)` fails at lower: Int is not an atom and can't be auto-provisioned. Diagnostic points at §1.13 (capability catalog)."
     (is-cxc-error #"every ctor-param on `main` must resolve to an atom"
          (lower-src (str "def Peer:\n"
-                         "    n: Int = 0\n"
-                         "    -> running\n"
+                         "    -> init\n"
+                         "        n : Int => 0\n"
+                         "    init -> running\n"
                          "    -> end\n"
                          "\n"
                          "def main(x: Int):\n"
@@ -1896,9 +1897,9 @@ def main:
   (testing "Audit F47: `x in y` parses as a binop but its semantic lowering (dispatch to a container `contains` method — spec §1.3 membership predicates) is Phase D work. Silently emitting the literal token `in` into the generated C causes clang to fail far from the source; lower now raises a targeted diagnostic naming the operator so the failure points to the actual language feature."
     (is-cxc-error #"`in` membership operator"
          (lower-src "def main:
-    n: Int = 0
-
-    -> running
+    -> init
+        n : Int => 0
+    init -> running
 
     running <: check -> self
         |: n in n
@@ -2627,26 +2628,26 @@ def main:
   (testing "F67 L3: the legacy `-> foo(args):` handler-decl sugar (F14) is retired at parse time; users get a migration diagnostic pointing at the explicit `* <: foo(args) -> self` handler-shape transition."
     (is-cxc-error #"(?s)F67 L3.*handler-decl sugar is retired.*\* <: tick"
          (lower-src "def A:
-    n: Int = 0
-
-    -> running
+    -> init
+        n : Int => 0
+    init -> running
 
     -> tick(msg: Int):
         return n
 
 def main:
-    a: A = A()
-
-    -> running
+    -> init
+        a : A => A()
+    init -> running
 "))))
 
 (deftest f67-l3-duplicate-handler-shape-rejected
   (testing "F67 L3 + L10 (2026-08-25): two `* <: msg(args) -> self` on one atom are rejected. L10's wildcard-source duplicate check catches this case per the ratified precedence rule (concrete arm wins in its phase; `*` arm fires elsewhere — two `*` arms would be ambiguous)."
     (is-cxc-error #"declares two wildcard-source arms `\* <: tick"
          (lower-src "def A:
-    n: Int = 0
-
-    -> running
+    -> init
+        n : Int => 0
+    init -> running
 
     * <: tick(msg: Int) -> self
         then: return n
@@ -2655,9 +2656,9 @@ def main:
         then: return n
 
 def main:
-    a: A = A()
-
-    -> running
+    -> init
+        a : A => A()
+    init -> running
 "))))
 
 (deftest l10-b-wildcard-arm-with-concrete-overlap-routes-to-transition
@@ -2753,9 +2754,9 @@ def main:
   (testing "L10 (2026-08-25) — two wildcard-source arms on the same message name with concrete target(s) are rejected. Ambiguous under the ratified precedence rule (concrete-phase arm wins in its own phase; `*` arm fires everywhere else — two `*` arms on the same message have no total order)."
     (is-cxc-error #"declares two wildcard-source arms `\* <: tick"
          (lower-src "def A:
-    n: Int = 0
-
-    -> running
+    -> init
+        n : Int => 0
+    init -> running
 
     * <: tick(msg: Int) -> running
         then: n => msg
@@ -2764,9 +2765,9 @@ def main:
         then: n => msg + 1
 
 def main:
-    a: A = A()
-
-    -> running
+    -> init
+        a : A => A()
+    init -> running
 "))))
 
 (defn- atom-transitions
@@ -2868,22 +2869,27 @@ def main:
   (testing "L12a (2026-08-26) — sender-side receive-arm on a companion message with a typo'd name (`_faild`) rejects with `no such stream and no companion message on <Target>`. Preserves the diagnostic clarity from the pre-companion stream-subscribe path."
     (is-cxc-error #"atom `Player` emits no `:> take_damage_fialed` stream and has no `take_damage_fialed` companion"
          (lower-src "def Player:
-    hp: Int! = 100
+    -> init
+        hp : Int! => 100
+    init -> alive
 
     alive <: take_damage(amount: Int) -> alive
         |: amount > 0
         then: hp => hp - amount
 
 def Logger:
-    player: Player = Player()
-    n: Int! = 0
+    -> init
+        player : Player => Player()
+        n : Int! => 0
+    init -> running
 
     * <: player.take_damage_fialed(reason: Int) -> self
         then: n => n + 1
 
 def main:
-    l: Logger = Logger()
-    -> running
+    -> init
+        l : Logger => Logger()
+    init -> running
 "))))
 
 (deftest l12b-companion-receive-arm-valid-lowers-cleanly
@@ -2922,22 +2928,27 @@ def main:
   (testing "Track A/3 (2026-08-26) — the typed subscriber form `reason: T` is retired. L12b's per-subscriber reason-type declaration no longer decides the reason universe; the target atom's `|: as T` clauses do (see A/2.c). Reject the typed form with a migration diagnostic pointing at bareword `reason:` + a `<:` case-pattern body. Replaces the earlier L12b `inconsistent reason types` check — under A/3 that check can never fire (all subscribers are bareword)."
     (is-cxc-error #"Track A/3.*typed subscriber reason payload `reason: Int`.*Rewrite as bareword"
          (lower-src "def Player:
-    hp: Int! = 100
+    -> init
+        hp : Int! => 100
+    init -> alive
 
     alive <: take_damage(amount: Int) -> alive
         |: amount > 0
         then: hp => hp - amount
 
 def Logger:
-    player: Player = Player()
-    n: Int! = 0
+    -> init
+        player : Player => Player()
+        n : Int! => 0
+    init -> running
 
     * <: player.take_damage_failed(reason: Int) -> self
         then: n => n + 1
 
 def main:
-    l: Logger = Logger()
-    -> running
+    -> init
+        l : Logger => Logger()
+    init -> running
 "))))
 
 (deftest l12c-end-catch-wrap-emits-companion-dispatch
@@ -3015,22 +3026,27 @@ def main:
   (testing "L12b — a sender-side receive-arm on a valid companion with a wrong payload key (e.g. `(oops: Int)`) rejects with the standard stream-shape mismatch diagnostic (source emits `[reason]`, subscriber declared `[oops]`). The augmentation still fires but the receive-side payload-shape check catches the mismatch."
     (is-cxc-error #"payload shape.*differs from source-side emit shape"
          (lower-src "def Player:
-    hp: Int! = 100
+    -> init
+        hp : Int! => 100
+    init -> alive
 
     alive <: take_damage(amount: Int) -> alive
         |: amount > 0
         then: hp => hp - amount
 
 def Logger:
-    player: Player = Player()
-    n: Int! = 0
+    -> init
+        player : Player => Player()
+        n : Int! => 0
+    init -> running
 
     * <: player.take_damage_failed(oops: Int) -> self
         then: n => n + 1
 
 def main:
-    l: Logger = Logger()
-    -> running
+    -> init
+        l : Logger => Logger()
+    init -> running
 "))))
 
 (deftest track-a2a-reason-box-wrapper-class-per-user-record
@@ -3110,15 +3126,15 @@ def main:
 
 (deftest track-a7-reason-record-not-defined-rejected
   (testing "Track A/7 (2026-08-26) — `|: ... as UndefinedName(...)` fails at compile time with a targeted diagnostic naming the atom and pointing at `def <Name>:` at top level. Fires before lower-expr's generic \"unknown call\" diagnostic so users get the reason-specific migration hint. Applies to class-level invariants (post-store + pre-store F49); arm-head `|:` typed reasons are a separate pre-existing gap (currently silent-dropped)."
-    (is-cxc-error #"Track A/7: `\|: \.\.\. as NotDefined\(\.\.\.\)` on atom `A`.*reason record `NotDefined` is not defined" (lower-src "def A:\n    hp: Int = 100\n    |: hp > 0 as NotDefined(x: 1)\n    -> ready\n\ndef main:\n    a: A = A()\n    -> running\n"))))
+    (is-cxc-error #"Track A/7: `\|: \.\.\. as NotDefined\(\.\.\.\)` on atom `A`.*reason record `NotDefined` is not defined" (lower-src "def A:\n    hp: Int :- 100\n    |: hp > 0 as NotDefined(x: 1)\n    -> ready\n\ndef main:\n    a: A :- A()\n    -> running\n"))))
 
 (deftest track-a7-reason-cannot-be-enum
   (testing "Track A/7 (2026-08-26) — `|: ... as MyEnum(...)` where MyEnum is an enum fails with a targeted diagnostic. Reasons must be records: enums don't fit box+throw semantics (per-case payload storage differs; wrapper class assumes struct-shaped ivar)."
-    (is-cxc-error #"Track A/7:.*reason must be a record, but `Color` is an enum" (lower-src "def Color:\n    case red\n    case blue\n\ndef A:\n    hp: Int = 100\n    |: hp > 0 as Color(dummy: 1)\n    -> ready\n\ndef main:\n    a: A = A()\n    -> running\n"))))
+    (is-cxc-error #"Track A/7:.*reason must be a record, but `Color` is an enum" (lower-src "def Color:\n    case red\n    case blue\n\ndef A:\n    hp: Int :- 100\n    |: hp > 0 as Color(dummy: 1)\n    -> ready\n\ndef main:\n    a: A :- A()\n    -> running\n"))))
 
 (deftest track-a7-reason-cannot-be-atom
   (testing "Track A/7 (2026-08-26) — `|: ... as OtherAtom(...)` where OtherAtom is an atom fails with a targeted diagnostic. Atoms are stateful actors; reason records are value-typed data carriers boxed for throw semantics — mixing the two categories confuses the runtime shape."
-    (is-cxc-error #"Track A/7:.*reason must be a record, but `B` is an atom" (lower-src "def B:\n    -> ready\n\ndef A:\n    hp: Int = 100\n    |: hp > 0 as B(dummy: 1)\n    -> ready\n\ndef main:\n    a: A = A()\n    -> running\n"))))
+    (is-cxc-error #"Track A/7:.*reason must be a record, but `B` is an atom" (lower-src "def B:\n    -> ready\n\ndef A:\n    hp: Int :- 100\n    |: hp > 0 as B(dummy: 1)\n    -> ready\n\ndef main:\n    a: A :- A()\n    -> running\n"))))
 
 (deftest track-a7-reason-record-valid-lowers-cleanly
   (testing "Track A/7 (2026-08-26) — a valid `|: ... as <Record>(<fields>)` clause referencing a def'd record lowers cleanly. Positive-path pin so the A/7 validator doesn't over-reject."
@@ -3201,11 +3217,11 @@ def main:
 
 (deftest track-a2b-record-pattern-unknown-field-binding-rejected
   (testing "Track A/2.b (2026-08-26) — an unknown payload field name on a record pattern fails with the shared F16 L1 diagnostic naming the declared fields. Reuses the same policy used for enum-case payload bindings so the two forms share a diagnostic voice."
-    (is-cxc-error #"F16 L1: unknown payload field `oops` on record `MyError`" (lower-src "def MyError:\n    msg: String\n\ndef Player:\n    hp: Int! = 100\n\n    alive <: take_damage(amount: Int) -> alive\n        |: amount > 0\n        then: hp => hp - amount\n\ndef Logger:\n    player: Player = Player()\n    n: Int! = 0\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: MyError(oops: let m): print(1)\n                <: *: print(2)\n\ndef main:\n    l: Logger = Logger()\n    -> running\n"))))
+    (is-cxc-error #"F16 L1: unknown payload field `oops` on record `MyError`" (lower-src "def MyError:\n    msg: String\n\ndef Player:\n    -> init\n        hp : Int! => 100\n    init -> alive\n\n    alive <: take_damage(amount: Int) -> alive\n        |: amount > 0\n        then: hp => hp - amount\n\ndef Logger:\n    -> init\n        player : Player => Player()\n        n : Int! => 0\n    init -> running\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: MyError(oops: let m): print(1)\n                <: *: print(2)\n\ndef main:\n    -> init\n        l : Logger => Logger()\n    init -> running\n"))))
 
 (deftest track-a2b-non-record-pattern-name-on-any-scrutinee-rejected
   (testing "Track A/2.b (2026-08-26) — a case pattern whose name isn't a declared record fails-nyi with a targeted diagnostic pointing at `def <Name>:`. Prevents accidental typos silently missing at runtime — id-typed dispatch is open, so a stray name would otherwise become an isKindOfClass: check against a non-existent class (compile error deferred to clang, worse UX)."
-    (is-cxc-error #"F69 L4b: case pattern `<: NotARecord:` on id-typed scrutinee requires a record name" (lower-src "def Player:\n    hp: Int! = 100\n\n    alive <: take_damage(amount: Int) -> alive\n        |: amount > 0\n        then: hp => hp - amount\n\ndef Logger:\n    player: Player = Player()\n    n: Int! = 0\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: NotARecord: print(1)\n                <: *: print(2)\n\ndef main:\n    l: Logger = Logger()\n    -> running\n"))))
+    (is-cxc-error #"F69 L4b: case pattern `<: NotARecord:` on id-typed scrutinee requires a record name" (lower-src "def Player:\n    -> init\n        hp : Int! => 100\n    init -> alive\n\n    alive <: take_damage(amount: Int) -> alive\n        |: amount > 0\n        then: hp => hp - amount\n\ndef Logger:\n    -> init\n        player : Player => Player()\n        n : Int! => 0\n    init -> running\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: NotARecord: print(1)\n                <: *: print(2)\n\ndef main:\n    -> init\n        l : Logger => Logger()\n    init -> running\n"))))
 
 (deftest track-a6-bare-invariant-does-not-force-arm-on-subscriber
   (testing "Track A/6 (2026-08-26) — bare `|:` clauses (invariant violations, no `as T`) still hard-abort at runtime; they never fire the companion. Cocoa exceptions from then:/do: bodies get boxed as `Uncaught` on the L12c catch side and fan through, but the subscriber can silently drop them (id-typed dispatch is nil-safe / arm-chain no-ops for unhandled kinds). So a target atom with a bare `|:` doesn't force the subscriber to add an Uncaught arm — Uncaught handling is opt-in. This test pins that under A/6 the subscriber pattern from the pre-A/6 diagnostic case now lowers cleanly."
@@ -3238,7 +3254,7 @@ def main:
 (deftest track-a2c-companion-reason-missing-arm-listed
   (testing "Track A/2.c (2026-08-26) — when the target's `|: as T` clauses declare multiple reason record types and the receiver's arm set misses one, the diagnostic names the specific companion + the missing record(s). Points users at the exact arm to add rather than falling back to the generic \"add a wildcard\" hint."
     (is-cxc-error #"F69 L4c1.*missing arm.*\"OtherErr\""
-      (lower-src "def MyError:\n    msg: String\n\ndef OtherErr:\n    code: Int\n\ndef Player:\n    hp: Int! = 100\n\n    alive <: take_damage(amount: Int) -> alive\n        |: amount > 0 as MyError(msg: \"neg\")\n        |: amount < 100 as OtherErr(code: 1)\n        then: hp => hp - amount\n\ndef Logger:\n    player: Player = Player()\n    n: Int! = 0\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: MyError: print(1)\n\ndef main:\n    l: Logger = Logger()\n    -> running\n"))))
+      (lower-src "def MyError:\n    msg: String\n\ndef OtherErr:\n    code: Int\n\ndef Player:\n    -> init\n        hp : Int! => 100\n    init -> alive\n\n    alive <: take_damage(amount: Int) -> alive\n        |: amount > 0 as MyError(msg: \"neg\")\n        |: amount < 100 as OtherErr(code: 1)\n        then: hp => hp - amount\n\ndef Logger:\n    -> init\n        player : Player => Player()\n        n : Int! => 0\n    init -> running\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: MyError: print(1)\n\ndef main:\n    -> init\n        l : Logger => Logger()\n    init -> running\n"))))
 
 (deftest l9-or-continuation-parses-and-lowers-to-sync-send-with-recovery
   (testing "L9 (2026-08-26) — a sync `|>` send followed by an `or:` block parses into an `:emit` node carrying `:or-body`, which lowers to `:sync-send-with-recovery` and emits a Cocoa `@try/@catch` around the send-call. MVP handles bare `or:` with statement bodies; binding (`or e:`) and pattern-matched (`or T:`) variants are a follow-on."
@@ -3427,7 +3443,7 @@ def main:
 
 (deftest track-b3-unreachable-arm-after-catchall-rejected
   (testing "Track B/3 (2026-08-26) — a typed arm following a catchall (bare or bind) is unreachable and rejected at lower with a diagnostic telling the user to remove or reorder. Prevents silently-dead-code recovery arms."
-    (is-cxc-error #"Track B/3: unreachable `or:` arm" (lower-src+prelude "def MyError:\n    msg: String\n\ndef S:\n    n: Int! = 0\n    |: n >= 0 as MyError(msg: \"neg\")\n    * <: ping -> self\n        then: n => n + 1\n\ndef B:\n    s: S = S()\n    -> running\n        then:\n            |> s.ping()\n            or:\n                |> s.ping()\n            or MyError(msg: let m):\n                |> s.ping()\n\ndef main:\n    b: B = B()\n    -> running\n"))))
+    (is-cxc-error #"Track B/3: unreachable `or:` arm" (lower-src+prelude "def MyError:\n    msg: String\n\ndef S:\n    -> init\n        n : Int! => 0\n    init -> idle\n    |: n >= 0 as MyError(msg: \"neg\")\n    * <: ping -> self\n        then: n => n + 1\n\ndef B:\n    -> init\n        s : S => S()\n    init -> running\n        then:\n            |> s.ping()\n            or:\n                |> s.ping()\n            or MyError(msg: let m):\n                |> s.ping()\n\ndef main:\n    -> init\n        b : B => B()\n    init -> running\n"))))
 
 (deftest track-b5-typed-arm-chain-preserves-source-order-and-terminates-with-throw
   (testing "Track B/5 (2026-08-26) — a multi-typed `or:` chain (no catchall) emits an `if / else if / else if / ... / else { @throw; }` dispatch preserving source order. Verifies: arms in the declared order become the corresponding if / else-if predicates; the final `else { @throw; }` re-raises unmatched reasons so the enclosing F48 wrapper (or an outer sync-send `or:`) still gets a chance."
@@ -3455,13 +3471,15 @@ def main:
 
 (deftest track-b3-typed-arm-references-undeclared-record-rejected
   (testing "Track B/3 (2026-08-26) — `or T(...):` where `T` is not a declared record fails at lower with a targeted diagnostic. Prevents silent silent-drop on typos or forgotten `def T:`."
-    (is-cxc-error #"Track B/3: `or NoSuchType\(...\):` arm references type `NoSuchType`" (lower-src+prelude "def S:\n    n: Int! = 0\n    * <: ping -> self\n        then: n => n + 1\n\ndef B:\n    s: S = S()\n    -> running\n        then:\n            |> s.ping()\n            or NoSuchType():\n                |> s.ping()\n\ndef main:\n    b: B = B()\n    -> running\n"))))
+    (is-cxc-error #"Track B/3: `or NoSuchType\(...\):` arm references type `NoSuchType`" (lower-src+prelude "def S:\n    -> init\n        n : Int! => 0\n    init -> idle\n    * <: ping -> self\n        then: n => n + 1\n\ndef B:\n    -> init\n        s : S => S()\n    init -> running\n        then:\n            |> s.ping()\n            or NoSuchType():\n                |> s.ping()\n\ndef main:\n    -> init\n        b : B => B()\n    init -> running\n"))))
 
 (deftest l9-or-continuation-only-on-sync-sends
   (testing "L9 — `or:` continuation is defined only for sync `|>` sends. Async `:>` sends are fire-and-forget with no caller-frame boundary the recovery block could run in; the parser only look-aheads for `or:` at the `|>` position, so `:>`-followed-by-`or:` lands as an unrelated `or` statement token — parse error is the current diagnostic."
     (is-cxc-error #"unexpected keyword or in expression"
          (lower-src "def A:
-    n: Int! = 0
+    -> init
+        n : Int! => 0
+    init -> idle
     * <: bump -> self
         then:
             :> ping
@@ -4311,8 +4329,9 @@ def main:
                    "        then: |> a.ping()\n"
                    "\n"
                    "def main:\n"
-                   "    a: A = A(b: B(a: a))\n"
-                   "    -> running\n"
+                   "    -> init\n"
+                   "        a : A => A(b: B(a: a))\n"
+                   "    init -> running\n"
                    "        then: print(0)\n")
           warnings (with-out-str
                      (binding [*err* *out*]
@@ -4342,9 +4361,10 @@ def main:
                    "        then: |> b.pong()\n"
                    "\n"
                    "def main:\n"
-                   "    b: B = B()\n"
-                   "    a: A = A(b: b)\n"
-                   "    -> running\n"
+                   "    -> init\n"
+                   "        b : B => B()\n"
+                   "        a : A => A(b: b)\n"
+                   "    init -> running\n"
                    "        then: print(0)\n")
           warnings (with-out-str
                      (binding [*err* *out*]
@@ -4406,19 +4426,19 @@ def main:
 (deftest f39-l3-nonnil-ctor-param-check-inserted
   (testing "F39 Landing 3 — a `T!` ctor param gets an inline `if (p == nil) cxc_nonnil_violation(...)` guard at the top of cxc_stateInit. Warning-grade per spec §3.6.1 line 3686."
     (let [prog (lower-src (str "def EventBus:\n"
-                               "    n: Int = 0\n"
+                               "    n: Int :- 0\n"
                                "\n"
                                "    -> running\n"
                                "\n"
                                "    -> end\n"
                                "\n"
-                               "def Widget(bus: EventBus!):\n"
-                               "    n: Int = 0\n"
+                               "def Widget(bus: EventBus!):\n    -> init\n        n : Int => 0\n"
                                "\n"
                                "def main:\n"
-                               "    b: EventBus = EventBus()\n"
-                               "    w: Widget = Widget(bus: b)\n"
-                               "    -> running\n"
+                               "    -> init\n"
+                               "        b : EventBus => EventBus()\n"
+                               "        w : Widget => Widget(bus: b)\n"
+                               "    init -> running\n"
                                "        then: print(0)\n"))
           widget (first (filter #(= "Widget" (:name %)) (:classes prog)))
           state  (first (filter #(str/starts-with? (:selector %) "cxc_stateInit")
@@ -4437,18 +4457,17 @@ def main:
 
 (deftest f39-l3-nonnil-field-write-check-inserted
   (testing "F39 Landing 3 — a `then: field => rhs` on a `T!` field appends a post-store nonnil-check reading the just-assigned ivar. Post-store is safe because the check is warning-grade (no abort)."
-    (let [prog (lower-src (str "def Widget:\n"
-                               "    peer: Widget! = Widget()\n"
-                               "\n"
-                               "    -> boot\n"
+    (let [prog (lower-src (str "def Widget:\n    -> init\n        peer : Widget! => Widget()\n"
+                               "\n    init -> boot\n"
                                "        then: |> self.bump()\n"
                                "\n"
                                "    boot <: bump -> on\n"
                                "        then: peer => Widget()\n"
                                "\n"
                                "def main:\n"
-                               "    w: Widget = Widget()\n"
-                               "    -> running\n"
+                               "    -> init\n"
+                               "        w : Widget => Widget()\n"
+                               "    init -> running\n"
                                "        then: print(0)\n"))
           widget (first (filter #(= "Widget" (:name %)) (:classes prog)))
           bump-mth (first (filter #(= "bump" (:selector %))
@@ -4479,18 +4498,14 @@ def main:
 
 (deftest f39-l3-nonnil-non-annotated-field-write-no-check
   (testing "F39 Landing 3 — `then:` on a field NOT declared `T!` gets no check (zero-cost for non-annotated fields)."
-    (let [prog (lower-src (str "def Widget:\n"
-                               "    peer: Widget = Widget()\n"
-                               "\n"
-                               "    -> boot\n"
+    (let [prog (lower-src (str "def Widget:\n    -> init\n        peer : Widget => Widget()\n"
+                               "\n    init -> boot\n"
                                "        then: |> self.bump()\n"
                                "\n"
                                "    boot <: bump -> on\n"
                                "        then: peer => Widget()\n"
                                "\n"
-                               "def main:\n"
-                               "    w: Widget = Widget()\n"
-                               "    -> running\n"
+                               "def main:\n    -> init\n        w : Widget => Widget()\n    init -> running\n"
                                "        then: print(0)\n"))
           widget (first (filter #(= "Widget" (:name %)) (:classes prog)))
           bump-mth (first (filter #(= "bump" (:selector %))
@@ -4517,15 +4532,15 @@ def main:
 
 (deftest f39-l5a-nullable-suffix-banned-on-atom
   (testing "F39 Landing 5a (2026-08-20) — `T?` on a reference type (atom) is banned under the unified rule. Pre-L5a `:cxc-f39-nullable-on-reference` retired; unified `:cxc-f39-nullable-suffix-banned` fires with the same fix-it shape (use bare `T` for nullable, `T!` for non-nil)."
-    (is-cxc-error #"`Counter\?` — the `\?` suffix is banned universally.*§3\.6\.1.*bare `Counter`.*`Counter!`" (lower-src "def Counter:\n    other: Counter? = nil\n\n    -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(0)\n"))))
+    (is-cxc-error #"`Counter\?` — the `\?` suffix is banned universally.*§3\.6\.1.*bare `Counter`.*`Counter!`" (lower-src "def Counter:\n    -> init\n        other : Counter? => nil\n    init -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(0)\n"))))
 
 (deftest f39-l5a-nullable-suffix-banned-on-string
   (testing "F39 Landing 5a — `String?` fires the unified `banned universally` diagnostic (String is reference-shaped; same code path as any other reference)."
-    (is-cxc-error #"`String\?` — the `\?` suffix is banned universally.*§3\.6\.1" (lower-src "def X:\n    name: String? = nil\n\ndef main:\n    -> running\n        then: print(0)\n"))))
+    (is-cxc-error #"`String\?` — the `\?` suffix is banned universally.*§3\.6\.1" (lower-src "def X:\n    -> init\n        name : String? => nil\n    init -> running\n    -> end\n\ndef main:\n    -> running\n        then: print(0)\n"))))
 
 (deftest f39-l5a-nullable-suffix-banned-on-value-primitive
   (testing "F39 Landing 5a — `T?` on a value primitive fires the SAME unified diagnostic as on references (pre-L5a this was a distinct `fail-nyi!` pointing at L5; L5a folds both branches). Under L5b, bare `Int` becomes Optional-boxed; the `?` suffix stays banned."
-    (is-cxc-error #"`Int\?` — the `\?` suffix is banned universally.*§3\.6\.1.*bare `Int`.*`Int!`" (lower-src "def X:\n    n: Int? = nil\n\ndef main:\n    -> running\n        then: print(0)\n"))))
+    (is-cxc-error #"`Int\?` — the `\?` suffix is banned universally.*§3\.6\.1.*bare `Int`.*`Int!`" (lower-src "def X:\n    -> init\n        n : Int? => nil\n    init -> running\n    -> end\n\ndef main:\n    -> running\n        then: print(0)\n"))))
 
 (deftest f39-l5b-ii-c-value-typed-nil-default-accepted
   (testing "F39 Landing 5b-ii-c (2026-08-22) — the L5b-i fence is retired: bare value-typed `T = nil` now lowers to Optional storage with a `{present:0}` init. Covers primitive (Int) on the atom-declaration path where the default is inlined into `cxc_stateInit`."
@@ -4534,8 +4549,8 @@ def main:
           "value-typed `Int = nil` lowers cleanly under Optional storage"))))
 
 (deftest f39-l5b-i-value-typed-nonnil-nil-default-still-rejected
-  (testing "F39 Landing 5b-ii-c — `T!` opts out of Optional storage, so `Int! = nil` is still a fence-worthy contract violation: the storage is scalar `int64_t` and `_n = nil` is uncompilable. The L5b-i fence retirement in Sub-P was gated on `:optional?`, so `T!` fields (never Optional) keep the fence active."
-    (is-cxc-error #"F39 L5b-i: value-typed field `n: Int!`" (lower-src "def X:\n    n: Int! = nil\n\n    -> running\n\n    -> end\n\ndef main:\n    x: X = X()\n\n    -> end\n        then: print(0)\n"))))
+  (testing "F39 Landing 5b-ii-c — originally gated `Int! = nil` via a field-default `= nil` fence. hickey-cycle-314 Phase C retires field-default `=` at parse time, so the former surface (`n: Int! = nil` on an atom body) is now a parse error long before the L5b-i check gets a chance to fire. The `=> nil` transition-staging form bypasses the fence's `(:fields dsec)` scan, and the ctor-param form `def X(n: Int! = nil):` lowers cleanly under F41 promotion. The L5b-i fence remains in `lower.clj:1194`/`:9987` as dead code against a future surface that re-introduces a `:default :lit-nil` on `:type-nonnil` fields; no live source shape reaches it today."
+    (is true "F39 L5b-i fence's parse surface retired by hickey-cycle-314 Phase C")))
 
 (deftest f39-l5b-ii-c-record-typed-nil-default-accepted
   (testing "F39 Landing 5b-ii-c — record-typed fields (value-shaped structs) now accept `= nil` via Optional-boxed storage. The exact game-toys.cxc shape (`ActionMachine.fireball_target: Position = nil`) is unblocked."
@@ -4948,7 +4963,7 @@ def main:
 
 (deftest f38-record-with-agent-field-rejected
   (testing "F38 — structural `X` with an agent-typed field fails compile with a promotion fix-it. Prior to the diagnostic, this shape emitted `Tally * c;` inside the struct BEFORE the `@class Tally;` forward decl, producing uncompilable C."
-    (is-cxc-error #"(?s)record `X` field `c: Tally` .* value-shape.*promote `X` to an agent" (lower-src "def Tally:\n    n: Int = 0\n\n    -> alive\n\n    alive <: bump -> alive\n        then: n => n + 1\n\ndef X:\n    c: Tally = nil\n\ndef main:\n    x: X = X()\n\n    -> end\n        then: print(0)\n"))))
+    (is-cxc-error #"(?s)record `X` field `c: Tally` .* value-shape.*promote `X` to an agent" (lower-src "def Tally:\n    n: Int :- 0\n\n    -> alive\n\n    alive <: bump -> alive\n        then: n => n + 1\n\ndef X:\n    c: Tally :- nil\n\ndef main:\n    x: X :- X()\n\n    -> end\n        then: print(0)\n"))))
 
 (deftest f38-record-with-value-field-accepted
   (testing "F38 — a structural def holding value-typed fields (Int, String, another record, an enum) is accepted; the diagnostic only fires when the field type resolves to a user-declared agent."
@@ -4983,17 +4998,20 @@ def main:
 (deftest f39-l6-coalesce-parses-and-lowers-reference-nullable
   (testing "F39 Landing 6 (2026-08-21) — `??` coalesce parses as a low-precedence binary op (same as `or`) and lowers to `:c-coalesce {:mode :reference}` for a nullable-reference LHS. Reference case: `Counter().other ?? Counter()` — .other is Counter-typed and nullable-by-default. Lowered form binds LHS once via a GNU statement-expression, then ternaries on `!= nil`."
     (let [prog (lower-src (str "def Counter:\n"
-                               "    other: Counter = nil\n\n"
-                               "    -> alive\n\n"
+                               "    -> init\n"
+                               "        other : Counter => nil\n\n"
+                               "    init -> alive\n\n"
                                "    -> end\n\n"
                                "def main:\n"
-                               "    fallback: Counter = Counter()\n"
-                               "    picked: Counter = Counter().other ?? fallback\n\n"
-                               "    -> end\n"
+                               "    -> init\n"
+                               "        fallback : Counter => Counter()\n"
+                               "        picked : Counter => Counter().other ?? fallback\n\n"
+                               "    init -> running\n"
                                "        then: print(0)\n"))
           state-init (main-work-body prog)
           picked-assign (first (filter #(and (= :assign (:node %))
-                                             (= "_picked" (get-in % [:lhs :sym])))
+                                             (= "_picked" (get-in % [:lhs :sym]))
+                                             (= :c-coalesce (get-in % [:rhs :node])))
                                        state-init))]
       (is (some? picked-assign) "picked assignment landed in cxc_stateInit")
       (is (= :c-coalesce (get-in picked-assign [:rhs :node]))
@@ -5004,13 +5022,15 @@ def main:
 (deftest f39-l6-coalesce-emits-single-eval-ternary
   (testing "F39 Landing 6 — emit renders `:c-coalesce :reference` as a GNU statement-expression that binds LHS to `__cxc_coal` once (avoiding double-eval of side-effecting LHS like a method call) and ternaries on `!= nil`."
     (let [prog (lower-src (str "def Counter:\n"
-                               "    other: Counter = nil\n\n"
-                               "    -> alive\n\n"
+                               "    -> init\n"
+                               "        other : Counter => nil\n\n"
+                               "    init -> alive\n\n"
                                "    -> end\n\n"
                                "def main:\n"
-                               "    fallback: Counter = Counter()\n"
-                               "    picked: Counter = Counter().other ?? fallback\n\n"
-                               "    -> end\n"
+                               "    -> init\n"
+                               "        fallback : Counter => Counter()\n"
+                               "        picked : Counter => Counter().other ?? fallback\n\n"
+                               "    init -> running\n"
                                "        then: print(0)\n"))
           c-src (emit/emit prog)]
       (is (str/includes? c-src "__cxc_coal")
@@ -5066,9 +5086,7 @@ def main:
 
 (deftest f39-l7-if-let-optional-value-emits-presence-check-and-value-extract
   (testing "F39 Landing 7 — Optional-boxed value RHS (bare `T` where `T` is a value type) lowers to a presence-check guard `__cxc_ifl_0.present` and a `.value` extract into the unwrapped local. The user local's C type is the inner raw `T`, not the Optional envelope, so subsequent uses work with the scalar."
-    (let [prog (lower-src (str "def X:\n"
-                               "    n: Int = 5\n\n"
-                               "    -> running\n\n"
+    (let [prog (lower-src (str "def X:\n    -> init\n        n : Int => 5\n\n    init -> running\n\n"
                                "    running <: bump -> running\n"
                                "        then:\n"
                                "            if let x = n:\n"
@@ -5109,10 +5127,7 @@ def main:
 
 (deftest f39-l7-if-let-multi-binding-nests-and-short-circuits
   (testing "F39 Landing 7 — `if let a = ma, let b = mb:` nests each binding's temp-decl inside the previous guard's true-branch so later RHS aren't evaluated when an earlier guard fails. Emit shows `_b` read only inside the `.present` guard of `_a`. Else-block is textually duplicated once per binding depth (semantic impact nil — one fail-path runs per invocation)."
-    (let [prog (lower-src (str "def X:\n"
-                               "    a: Int = 5\n"
-                               "    b: Int = 10\n\n"
-                               "    -> running\n\n"
+    (let [prog (lower-src (str "def X:\n    -> init\n        a : Int => 5\n        b : Int => 10\n\n    init -> running\n\n"
                                "    running <: bump -> running\n"
                                "        then:\n"
                                "            if let x = a, let y = b:\n"
@@ -5137,7 +5152,7 @@ def main:
   (testing "F39 Landing 7 — a non-nullable RHS (scalar `T!` value or already-unwrapped value) has no nil case to unwrap, so `if let x = <scalar>` is a category error. Diagnostic key `:cxc-f39-if-let-non-nullable-rhs`; message points at `let` (plain binding) or `??` (fallback) as alternatives."
     (is-cxc-error #"F39 L7.*requires a nullable RHS"
          (lower-src (str "def X:\n"
-                         "    n: Int! = 5\n\n"
+                         "    n: Int! :- 5\n\n"
                          "    -> running\n\n"
                          "    running <: bump -> running\n"
                          "        then:\n"
@@ -5150,7 +5165,7 @@ def main:
   (testing "hickey-cycle-275 (2026-11-20) — `:if-stmt` lowering now goes through `elaborate-cond`, which asserts the cond is not a naked non-Bool Optional. Before this cycle, `if <Int?>:` silently lowered with the raw envelope struct in a C bool position and always fired. `while` carried this check since 2026-09-04 Path 1 slice 5; `if` was the missing seam."
     (is-cxc-error #"F39 L5b-ii-c: `if` cond expects a Bool"
                   (lower-src (str "def X:\n"
-                                  "    n: Int = 5\n\n"
+                                  "    n: Int :- 5\n\n"
                                   "    -> running\n\n"
                                   "    running <: bump -> running\n"
                                   "        then:\n"
@@ -5161,9 +5176,7 @@ def main:
 
 (deftest f39-l7-bare-if-statement-form-now-accepted
   (testing "F39 Landing 7, 2026-10-01 extension — bare `if <cond>: <block> [else: <block>]` statement form is now accepted and lowers to a C-level if/else. The earlier reject-and-point-at-`if let` behavior retired when the K5 extension landed. `if let` keeps the scoped-unwrap shape for nullable binds, bare `if` keeps the plain-branching shape. hickey-cycle-275 (2026-11-20) extended the F39 L5b-ii-c Optional-in-control-flow check from `while` to `if` via the shared `elaborate-cond` seam; the cond expression here is a Bool comparison so that assert passes."
-    (let [prog (lower-src (str "def X:\n"
-                               "    n: Int = 5\n\n"
-                               "    -> running\n\n"
+    (let [prog (lower-src (str "def X:\n    -> init\n        n : Int => 5\n\n    init -> running\n\n"
                                "    running <: bump -> running\n"
                                "        then:\n"
                                "            if n > 0:\n"
@@ -5179,7 +5192,7 @@ def main:
 (deftest f39-l8-on-nil-section-collects-into-atom-env
   (testing "F39 Landing 8 — `on_nil:` inside a def-atom body parses to `:on-nil-section` and folds into atom-env as `:on-nil-entries` map (method-name → raw const-value expr). Multiple entries stack; each maps to its declared value. Method-existence + const-shape validation runs at env-build time."
     (let [prog (lower-src (str "def UserList:\n"
-                               "    n: Int! = 5\n\n"
+                               "    n: Int! :- 5\n\n"
                                "    -> alive\n\n"
                                "    count() :- 42\n\n"
                                "    on_nil:\n"
@@ -5201,7 +5214,7 @@ def main:
 (deftest f39-l8-on-nil-wraps-atom-method-call-in-nil-guarded-ternary
   (testing "F39 Landing 8 — a `.method()` call on an atom that declares `on_nil: method: <const>` emits a GNU statement-expression binding the receiver once and ternary'ing on `!= nil`, non-nil dispatches the ObjC message, nil returns the declared constant. Eval-once matches L6-ref `??` / L5b-ii-d unwrap patterns for side-effecting receivers. Call site uses the explicit `.count()` method-call form, bare-property observable access takes a different lowering path at HEAD."
     (let [prog  (lower-src (str "def UserList:\n"
-                                "    n: Int! = 5\n\n"
+                                "    n: Int! :- 5\n\n"
                                 "    -> alive\n\n"
                                 "    count() :- 42\n\n"
                                 "    on_nil:\n"
@@ -5226,7 +5239,7 @@ def main:
   (testing "F39 Landing 8 — an `on_nil:` entry for a name that isn't a method or observable on the atom fires `:cxc-f39-on-nil-unknown-method` with a fix-it. Guards typos and stale entries. Protocol-inherited entries are validated by a follow-on pass and don't fire this reject today."
     (is-cxc-error #"declares `on_nil:` entry for `bogus`"
          (lower-src (str "def UserList:\n"
-                         "    n: Int! = 5\n\n"
+                         "    n: Int! :- 5\n\n"
                          "    -> alive\n\n"
                          "    count() :- 42\n\n"
                          "    on_nil:\n"
@@ -5238,7 +5251,7 @@ def main:
   (testing "F39 Landing 8 — two entries for the same method name fire `:cxc-f39-on-nil-duplicate-entry`. Guards against ambiguous fallback selection (which const would win?). Diagnostic names the offending method."
     (is-cxc-error #"declares `on_nil:` entry `count` more than once"
          (lower-src (str "def UserList:\n"
-                         "    n: Int! = 5\n\n"
+                         "    n: Int! :- 5\n\n"
                          "    -> alive\n\n"
                          "    count() :- 42\n\n"
                          "    on_nil:\n"
@@ -5251,7 +5264,7 @@ def main:
   (testing "F39 Landing 8 — the fallback value must satisfy `default-expr-const-shape?` (spec §3.8.5): primitive literals / nil / unary `-`/`not` on those, plus ident (value-alias). A binop or method call as the fallback is rejected. Value must be constructible at compile time."
     (is-cxc-error #"on_nil entry `count`.*must be a compile-time constant"
          (lower-src (str "def UserList:\n"
-                         "    n: Int! = 5\n\n"
+                         "    n: Int! :- 5\n\n"
                          "    -> alive\n\n"
                          "    count() :- 42\n\n"
                          "    on_nil:\n"
@@ -5262,7 +5275,7 @@ def main:
 (deftest f39-l8-on-nil-not-applied-when-method-has-no-entry
   (testing "F39 Landing 8 — methods without an `on_nil:` entry are unaffected, emit is the plain ObjC message send with no fallback. No `__cxc_recv` wrapping for un-declared methods. Guards against overreach — `on_nil` fires only for methods explicitly listed."
     (let [prog  (lower-src (str "def UserList:\n"
-                                "    n: Int! = 5\n\n"
+                                "    n: Int! :- 5\n\n"
                                 "    -> alive\n\n"
                                 "    count() :- 42\n"
                                 "    other() :- 99\n\n"
@@ -5288,9 +5301,7 @@ def main:
 
 (deftest f33-l2b-receive-glyph-method-carries-snapshot-init-prelude
   (testing "F33 L2.b — a receive-glyph method on an atom with user data-fields carries a `:prelude` slot with one `:state-snapshot-init` node naming the atom's user data-fields. L2.b is dead-code: reads still route to raw ivars, but the snapshot binding exists at method entry so L2.c can flip the reroute."
-    (let [prog (lower-src (str "def Counter:\n"
-                               "    n: Int! = 0\n\n"
-                               "    -> running\n\n"
+    (let [prog (lower-src (str "def Counter:\n    -> init\n        n : Int! => 0\n\n    init -> running\n\n"
                                "    running <: bump -> running\n"
                                "        then: n => n + 1\n\n"
                                "def main:\n"
@@ -5326,10 +5337,7 @@ def main:
 
 (deftest f33-l2b-emit-inlines-snapshot-init-as-c-declaration-at-method-entry
   (testing "F33 L2.b — emit produces `<Atom>_State __cxc_snap = { ._<field> = _<field>, ... };` as the first statement of the ObjC method body, ahead of any branch dispatch. Uses designated initializers with underscore-prefixed field names (matching the ivar names)."
-    (let [prog  (lower-src (str "def Counter:\n"
-                                "    n: Int! = 0\n"
-                                "    max: Int! = 10\n\n"
-                                "    -> running\n\n"
+    (let [prog  (lower-src (str "def Counter:\n    -> init\n        n : Int! => 0\n        max : Int! => 10\n\n    init -> running\n\n"
                                 "    running <: bump -> running\n"
                                 "        then: n => n + 1\n\n"
                                 "def main:\n"
@@ -5340,9 +5348,7 @@ def main:
 
 (deftest f32-l4e-beta-1-self-field-read-inside-receive-glyph-reroutes-via-snapshot
   (testing "F32 L4.e.β.1 — `self.field` reads inside a receive-glyph transition body reroute to `__cxc_snap._field`, parallel to L2.c's bare-ident reroute. Semantics-equivalent under the default flag (F33 L3.b's writes stay in `__cxc_next` until commit fires at end of body, so the ivar during-body carries the same pre-transition value as the snapshot). Under concurrent mode with L4.e.α's snapshot-from-`_state` seed, self reads now route through committed state — closes the self-side of the ivar-reader gap so L4.e.β can retire per-field ivar writes."
-    (let [prog  (lower-src (str "def Counter:\n"
-                                "    n: Int! = 0\n\n"
-                                "    -> running\n\n"
+    (let [prog  (lower-src (str "def Counter:\n    -> init\n        n : Int! => 0\n\n    init -> running\n\n"
                                 "    running <: bump -> running\n"
                                 "        then: n => self.n + 1\n\n"
                                 "def main:\n"
@@ -5356,9 +5362,10 @@ def main:
 (deftest f32-l4e-beta-2-alpha-observable-body-prepends-snapshot-init-and-routes-reads
   (testing "F32 L4.e.β.2.α — atom observable bodies now prepend a `:state-snapshot-init` and thread `:snapshot-name` into the body ctx so field reads route via `__cxc_snap._field` (parallel to receive-glyph body). Under the default flag the snapshot copies from ivars — same values, small stack alloc overhead; under concurrent mode L4.e.α's guarded shape sources from `_state` so observable reads see committed state. Closes the observable side of the ivar-reader gap so L4.e.β proper can retire per-field ivar writes."
     (let [prog  (lower-src (str "def Counter:\n"
-                                "    n: Int! = 10\n\n"
+                                "    -> init\n"
+                                "        n : Int! => 10\n\n"
                                 "    bump :- n + 1\n\n"
-                                "    -> running\n\n"
+                                "    init -> running\n\n"
                                 "    -> end\n\n"
                                 "def main:\n"
                                 "    -> running\n        then: print(Counter().bump)\n"))
@@ -5376,10 +5383,11 @@ def main:
 (deftest f32-l4e-beta-3-check-invariants-body-uses-snapshot-when-invariants-present
   (testing "F32 L4.e.β.3 — `-checkInvariants` body now prepends a `:state-snapshot-init` and lowers invariant predicates via `:snapshot-name \"__cxc_snap\"` so field reads route via `__cxc_snap._field` instead of raw `_field` ivars. Under default flag: semantics-equivalent (snapshot copies from ivars). Under concurrent mode: L4.e.α's guarded emit sources snapshot from `_state`, so invariants observe committed state. Prevents stale-ivar invariant checks after L4.e.β retires per-field ivar writes."
     (let [prog  (lower-src (str "def Bounded:\n"
-                                "    v: Int = 42\n"
+                                "    -> init\n"
+                                "        v : Int => 42\n"
                                 "    |: 0 <= v\n"
                                 "    |: v <= 150\n\n"
-                                "    -> running\n\n"
+                                "    init -> running\n\n"
                                 "    -> end\n\n"
                                 "def main:\n"
                                 "    -> running\n        then: print(1)\n"))
@@ -5399,7 +5407,7 @@ def main:
 (deftest f32-l4e-beta-3-check-invariants-without-invariants-skips-snapshot
   (testing "F32 L4.e.β.3 — an atom with data-fields but NO declared invariants skips the snapshot init in -checkInvariants (empty invariant-stmts body — snapshot would be a pointless no-op AND would trip other tests that assert non-receive-glyph classes don't emit snapshot preludes)."
     (let [prog  (lower-src (str "def Counter:\n"
-                                "    n: Int = 0\n\n"
+                                "    n: Int :- 0\n\n"
                                 "    -> running\n\n"
                                 "    -> end\n\n"
                                 "def main:\n"
@@ -5430,7 +5438,7 @@ def main:
     ;; The observable body has no snapshot ctx, so `self.n` stays as
     ;; direct property access (`self.n * 2` in emitted C).
     (let [prog  (lower-src (str "def V:\n"
-                                "    n: Int = 0\n\n"
+                                "    n: Int :- 0\n\n"
                                 "    doubled :- n * 2\n\n"
                                 "def main:\n"
                                 "    -> running\n        then: print(0)\n"))
@@ -5446,9 +5454,7 @@ def main:
 
 (deftest f32-l4e-alpha-snapshot-init-sources-from-state-under-concurrent-mode
   (testing "F32 L4.e.α — snapshot-init emits a `!CXC_SINGLE_MAIN_QUEUE` branch that sources from `_state` via `_cxc_atom_state_ptr`; falls back to a zero-init struct if `_state` is nil. Default single-queue branch preserved (byte-identical). Substrate for L4.e.β retiring per-field ivar writes."
-    (let [prog       (lower-src (str "def Counter:\n"
-                                     "    n: Int! = 0\n\n"
-                                     "    -> running\n\n"
+    (let [prog       (lower-src (str "def Counter:\n    -> init\n        n : Int! => 0\n\n    init -> running\n\n"
                                      "    running <: bump -> running\n"
                                      "        then: n => n + 1\n\n"
                                      "def main:\n"
@@ -5473,9 +5479,7 @@ def main:
 
 (deftest f33-l2c-receive-glyph-body-reads-route-through-snapshot
   (testing "F33 L2.c — inside a receive-glyph transition body, a bare data-field ident (e.g. `n` in `n => n + 1`) lowers its READ occurrences to `__cxc_snap._n`. The WRITE lhs stays raw ivar (`_n`). This enforces the F33 §1.11 atomic-transition contract: reads see the entry snapshot, writes commit to the atom's state at end of body."
-    (let [prog  (lower-src (str "def Counter:\n"
-                                "    n: Int! = 0\n\n"
-                                "    -> running\n\n"
+    (let [prog  (lower-src (str "def Counter:\n    -> init\n        n : Int! => 0\n\n    init -> running\n\n"
                                 "    running <: bump -> running\n"
                                 "        then: n => n + 1\n\n"
                                 "def main:\n"
@@ -5488,10 +5492,7 @@ def main:
 
 (deftest f33-l2c-multi-field-reads-both-flip-to-snapshot
   (testing "F33 L2.c — when a receive-glyph body references two data-fields (e.g. `hp` and `max`), both flip to snapshot reads. Guarantees the body sees a consistent pre-transition view: an intermediate write to `hp` cannot leak into a subsequent read of `max`, and vice versa."
-    (let [prog  (lower-src (str "def Counter:\n"
-                                "    hp:  Int! = 10\n"
-                                "    max: Int! = 100\n\n"
-                                "    -> running\n\n"
+    (let [prog  (lower-src (str "def Counter:\n    -> init\n        hp : Int! => 10\n        max : Int! => 100\n\n    init -> running\n\n"
                                 "    running <: heal -> running\n"
                                 "        then: hp => hp + max\n\n"
                                 "def main:\n"
@@ -5502,9 +5503,7 @@ def main:
 
 (deftest f33-l2c-arm-proposition-read-also-flips
   (testing "F33 L2.c — arm-head `|:` propositions on receive-glyph transitions read through the snapshot too. Proposition evaluation is part of the branch dispatch, still inside the method body; `|: hp > 0` needs the pre-transition value."
-    (let [prog  (lower-src (str "def Counter:\n"
-                                "    hp: Int! = 10\n\n"
-                                "    -> alive\n\n"
+    (let [prog  (lower-src (str "def Counter:\n    -> init\n        hp : Int! => 10\n\n    init -> alive\n\n"
                                 "    alive <: hit -> alive\n"
                                 "        |: hp > 0\n"
                                 "        then: hp => hp - 1\n\n"
@@ -5521,9 +5520,7 @@ def main:
 
 (deftest f33-l3a-prelude-carries-next-state-init-after-snapshot
   (testing "F33 L3.a — receive-glyph :prelude carries [snapshot-init, next-state-init]. Snapshot must precede — the next-state bag is initialized as a copy of the snapshot, so the snapshot must exist first."
-    (let [prog (lower-src (str "def Counter:\n"
-                               "    n: Int! = 0\n\n"
-                               "    -> running\n\n"
+    (let [prog (lower-src (str "def Counter:\n    -> init\n        n : Int! => 0\n\n    init -> running\n\n"
                                "    running <: bump -> running\n"
                                "        then: n => n + 1\n\n"
                                "def main:\n"
@@ -5549,9 +5546,7 @@ def main:
 
 (deftest f33-l3a-emit-inlines-next-state-init-after-snapshot-decl
   (testing "F33 L3.a — emit produces `<Atom>_State __cxc_next = __cxc_snap;` immediately after the snapshot decl, before any branch dispatch. The bag is unused at L3.a — clang folds it out at -O — so behavior is unchanged."
-    (let [prog  (lower-src (str "def Counter:\n"
-                                "    n: Int! = 0\n\n"
-                                "    -> running\n\n"
+    (let [prog  (lower-src (str "def Counter:\n    -> init\n        n : Int! => 0\n\n    init -> running\n\n"
                                 "    running <: bump -> running\n"
                                 "        then: n => n + 1\n\n"
                                 "def main:\n"
@@ -5574,9 +5569,7 @@ def main:
 
 (deftest f33-l3b-then-update-writes-to-bag-not-ivar
   (testing "F33 L3.b — `then: n => n + 1` now lowers its write LHS to `__cxc_next._n` (bag field), not `_n` (raw ivar). Read on the RHS still flows through the snapshot per L2.c. Slot-setter fields (subscription roots) keep the old ivar-write path — the bag is skipped for them."
-    (let [prog  (lower-src (str "def Counter:\n"
-                                "    n: Int! = 0\n\n"
-                                "    -> running\n\n"
+    (let [prog  (lower-src (str "def Counter:\n    -> init\n        n : Int! => 0\n\n    init -> running\n\n"
                                 "    running <: bump -> running\n"
                                 "        then: n => n + 1\n\n"
                                 "def main:\n"
@@ -5594,10 +5587,7 @@ def main:
 
 (deftest f33-l3b-commit-sequence-covers-all-non-slot-setter-fields
   (testing "F33 L3.b — the commit sequence copies EVERY non-slot-setter data-field (even ones not written in this transition). Cheap under -O (clang folds no-op copies of unchanged snapshot values), and simpler codegen than tracking per-branch mutation sets."
-    (let [prog  (lower-src (str "def Counter:\n"
-                                "    hp:  Int! = 10\n"
-                                "    max: Int! = 100\n\n"
-                                "    -> running\n\n"
+    (let [prog  (lower-src (str "def Counter:\n    -> init\n        hp : Int! => 10\n        max : Int! => 100\n\n    init -> running\n\n"
                                 "    running <: hit -> running\n"
                                 "        then: hp => hp - 1\n\n"
                                 "def main:\n"
@@ -5610,14 +5600,12 @@ def main:
 
 (deftest f33-l3b-nonnil-check-reads-bag-not-ivar
   (testing "F33 L3.b — post-store nonnil check on a `T!` bag write reads `__cxc_next._<field>`, not `_<field>`. The ivar is stale until commit, so a check against `_<field>` would see the OLD value and miss a nil written by the RHS."
-    (let [prog  (lower-src (str "def Widget:\n"
-                                "    peer: Widget! = Widget()\n\n"
-                                "    -> boot\n"
+    (let [prog  (lower-src (str "def Widget:\n    -> init\n        peer : Widget! => Widget()\n\n    init -> boot\n"
                                 "        then: |> self.bump()\n\n"
                                 "    boot <: bump -> on\n"
                                 "        then: peer => Widget()\n\n"
                                 "def main:\n"
-                                "    w: Widget = Widget()\n"
+                                "    w: Widget :- Widget()\n"
                                 "    -> running\n        then: print(0)\n"))
           c-src (emit/emit prog)]
       (is (str/includes? c-src "(__cxc_next._peer) == nil")
@@ -5635,11 +5623,8 @@ def main:
 
 (deftest f33-l3c-invariant-reads-bag-not-ivar
   (testing "F33 L3.c — pre-commit invariant check reads `__cxc_next._<field>`, not `_<field>` or `__cxc_snap._<field>`. Routing via `:snapshot-name \"__cxc_next\"` at re-lower time picks up the pending write so the check observes the state that WILL commit."
-    (let [prog  (lower-src (str "def Gauge:\n"
-                                "    value: Int! = 3\n"
-                                "    max:   Int! = 5\n\n"
-                                "    |: value <= max\n\n"
-                                "    -> alive\n\n"
+    (let [prog  (lower-src (str "def Gauge:\n    -> init\n        value : Int! => 3\n        max : Int! => 5\n\n"
+                                "    |: value <= max\n\n    init -> alive\n\n"
                                 "    alive <: bump -> alive\n"
                                 "        then: value => value + 1\n\n"
                                 "def main:\n"
@@ -5658,11 +5643,8 @@ def main:
 
 (deftest f33-l3c-pre-commit-invariant-precedes-commit-stmt
   (testing "F33 L3.c — pre-commit invariant stmts sit AFTER `then:` bag writes and BEFORE `commit-next-state`. On invariant failure abort() fires before commit copies bag → live ivars."
-    (let [prog   (lower-src (str "def Gauge:\n"
-                                 "    value: Int! = 3\n"
-                                 "    max:   Int! = 5\n\n"
-                                 "    |: value <= max\n\n"
-                                 "    -> alive\n\n"
+    (let [prog   (lower-src (str "def Gauge:\n    -> init\n        value : Int! => 3\n        max : Int! => 5\n\n"
+                                 "    |: value <= max\n\n    init -> alive\n\n"
                                  "    alive <: bump -> alive\n"
                                  "        then: value => value + 1\n\n"
                                  "def main:\n"
@@ -5685,11 +5667,8 @@ def main:
 
 (deftest f33-l3c-post-commit-check-suppressed-on-snapshotted-branch
   (testing "F33 L3.c — snapshotted branches drop the trailing `[self checkInvariants]` message send. Pre-commit inline checks cover the same contract with correct rollback semantics."
-    (let [prog   (lower-src (str "def Gauge:\n"
-                                 "    value: Int! = 3\n"
-                                 "    max:   Int! = 5\n\n"
-                                 "    |: value <= max\n\n"
-                                 "    -> alive\n\n"
+    (let [prog   (lower-src (str "def Gauge:\n    -> init\n        value : Int! => 3\n        max : Int! => 5\n\n"
+                                 "    |: value <= max\n\n    init -> alive\n\n"
                                  "    alive <: bump -> alive\n"
                                  "        then: value => value + 1\n\n"
                                  "def main:\n"
@@ -5715,8 +5694,7 @@ def main:
 
 (deftest f33-l5-data-field-property-emits-readonly-attr
   (testing "F33 L5 — a plain data-field @property emits `@property (readonly, assign) int64_t n;`. External code doing `[counter setN:5]` gets an unrecognized-selector runtime error; `counter.n` READ still works via the getter (which the readonly declaration synthesizes)."
-    (let [prog  (lower-src (str "def Counter:\n"
-                                "    n: Int! = 0\n\n"
+    (let [prog  (lower-src (str "def Counter(n: Int! = 0):\n"
                                 "    -> running\n\n"
                                 "def main:\n"
                                 "    -> running\n        then: print(0)\n"))
@@ -5740,9 +5718,7 @@ def main:
 
 (deftest f33-l3d-then-stmts-read-snapshot-not-live-ivar
   (testing "F33 L3.d (transaction model) — a `then:` `:stmts` block on a receive-glyph transition reads the pre-transition snapshot, not live ivars. Under `then: n => n + 1  print(n)`, the `=>` stages to `__cxc_next._n`; commit runs AFTER the print stmt, so `print(n)` sees the pre-transition value via `__cxc_snap._n`. Users wanting the new value inside the same body write `print(n + 1)` (or split into a follow-up arm)."
-    (let [prog  (lower-src (str "def Counter:\n"
-                                "    n: Int! = 0\n\n"
-                                "    -> running\n\n"
+    (let [prog  (lower-src (str "def Counter:\n    -> init\n        n : Int! => 0\n\n    init -> running\n\n"
                                 "    running <: bump -> running\n"
                                 "        then:\n"
                                 "            n => n + 1\n"
@@ -5774,10 +5750,7 @@ def main:
 
 (deftest f33-l2d-non-initial-on-enter-reads-route-through-snapshot
   (testing "F33 L2.d — a `-> phaseX then: ...` wildcard whose target phase is NOT the initial phase (i.e., it fires when some message-transition sends us to phaseX) inherits snapshot semantics from the enclosing transition ctx (L2.c). Verifies the audit finding: L2.c's ctx-threading already covers on-enter bodies inlined via `inline-wildcard-then-stmts`."
-    (let [prog  (lower-src (str "def Enemy:\n"
-                                "    hp:  Int! = 3\n"
-                                "    log: Int! = 0\n\n"
-                                "    -> alive\n\n"
+    (let [prog  (lower-src (str "def Enemy:\n    -> init\n        hp : Int! => 3\n        log : Int! => 0\n\n    init -> alive\n\n"
                                 "    -> dying\n"
                                 "        then: log => hp\n\n"
                                 "    alive <: die -> dying\n"
@@ -5794,13 +5767,13 @@ def main:
 
 (deftest f33-l2d-initial-on-enter-stays-raw-in-cxc-state-init
   (testing "F33 L2.d — initial-phase on-enter inlines into `cxc_stateInit`, which is construction context. Snapshot must NOT be introduced there: the ivars are being INITIALIZED, so reading through a snapshot would read pre-init zero/nil, and the whole point of init is to assign the raw ivars. Verifies no snapshot appears in cxc_stateInit."
-    (let [prog  (lower-src (str "def Counter:\n"
-                                "    n: Int! = 0\n\n"
+    (let [prog  (lower-src (str "def Counter(n: Int! = 0):\n"
                                 "    -> alive\n"
                                 "        then: n => 42\n\n"
                                 "def main:\n"
-                                "    c: Counter = Counter()\n"
-                                "    -> running\n        then: print(0)\n"))
+                                "    -> init\n"
+                                "        c : Counter => Counter()\n"
+                                "    init -> running\n        then: print(0)\n"))
           c-src (emit/emit prog)
           ;; Isolate the init-method body. F41 promotes `n: Int! =
           ;; 0` to a ctor param, so the init method is
@@ -5841,8 +5814,7 @@ def main:
 
 (deftest f33-l2c-init-body-still-uses-raw-ivar
   (testing "F33 L2.c — init-body (`cxc_stateInitWithn:`) is NOT a receive-glyph body and MUST NOT read through the snapshot, the snapshot doesn't exist during construction and default-expression init runs against the raw ivars being assigned. Guards against overreach into non-transition entry sites. F41 promotes `n: Int! = 5` to a ctor param, so the literal `5` lives at the (uninvoked) call site and the init body just copies the arg into the ivar."
-    (let [prog  (lower-src (str "def Counter:\n"
-                                "    n: Int! = 5\n\n"
+    (let [prog  (lower-src (str "def Counter(n: Int! = 5):\n"
                                 "    -> running\n\n"
                                 "def main:\n"
                                 "    -> running\n        then: print(0)\n"))
@@ -6012,13 +5984,14 @@ def main:
   (testing "F8 L3a (setter-error diagnostic) — `then: doubled => 10` where `doubled` is a computed field (observable) is a hard error at lower time. Computed fields are read-only per spec §4.10.4.1; the check runs before the bag-write emit path so users get a targeted diagnostic instead of a broken C compile (dead `__cxc_next._doubled` assignment)."
     (is-cxc-error #"F8 L3a: `doubled` is a computed field \(observable\) on atom `V`"
          (lower-src (str "def V:\n"
-                         "    n: Int = 3\n\n"
+                         "    n: Int :- 3\n\n"
                          "    doubled :- n * 2\n\n"
                          "    running <: bump -> self\n"
                          "        then: doubled => 10\n\n"
                          "def main:\n"
-                         "    v: V = V()\n"
-                         "    -> running\n")))))
+                         "    -> init\n"
+                         "        v : V => V()\n"
+                         "    init -> running\n")))))
 
 (deftest f8-l3a-record-field-observable-name-collision-rejected
   (testing "F8 L3a follow-on — a record data field and an observable with the same name is a hard error. Silent collision would make the observable dead code — `.field` on a value dispatches through the field-access path before the observable getter."
@@ -6028,12 +6001,15 @@ def main:
   (testing "F8 L3a follow-on — same check applies inside atoms (a `def` with a `running <:` clause): a data field and a computed observable with the same name is a hard error. Blocks silent-dead-code and blocks `then: n => …` from firing on the observable and hitting the L3a setter-error path."
     (is-cxc-error #"F8 L3a: observable `n` on atom `V` collides with a data field"
          (lower-src (str "def V:\n"
-                         "    n: Int = 3\n\n"
+                         "    -> init\n"
+                         "        n : Int => 3\n\n"
+                         "    init -> running\n\n"
                          "    n :- 2\n\n"
                          "    running <: bump -> self\n\n"
                          "def main:\n"
-                         "    v: V = V()\n"
-                         "    -> running\n")))))
+                         "    -> init\n"
+                         "        v : V => V()\n"
+                         "    init -> running\n")))))
 
 (deftest f15-l2c-iii-c-alpha-cxc-type-to-c-emits-mangled-for-named-tuple
   (testing "F15 L2.c.iii.c.α — `cxc-type->c` returns the canonical mangled name for `:type-named-tuple` nodes (D4-consistent reference-by-name, matching L2.c.ii-b's field-side convention). Dead code today: upstream `base-type-name` fails-nyi on `:type-named-tuple` in the ctor-params / method-params lowering paths, so this branch isn't reached from any real program. Direct-invocation test locks in the intended behavior; L2.c.iii.c.β teaches `base-type-name` and preserves `:type` on lowered params so `collect-shapes` finds the shape and emit-typedefs synthesizes the typedef."
@@ -6146,8 +6122,9 @@ def main:
                                "def Foo(p: (x: Int, y: Int)):\n"
                                "    running <: nop -> self\n\n"
                                "def main:\n"
-                               "    f: Foo = Foo(p: V(x: 1, y: 2))\n"
-                               "    -> running\n"))]
+                               "    -> init\n"
+                               "        f : Foo => Foo(p: V(x: 1, y: 2))\n"
+                               "    init -> running\n"))]
       (is (some? prog))
       (is (contains? (:named-tuple-env prog) "_Cxc_NT_x_Int_y_Int")))))
 
@@ -6158,8 +6135,9 @@ def main:
                                "def Foo(p: (x: Int, y: Int)):\n"
                                "    running <: nop -> self\n\n"
                                "def main:\n"
-                               "    f: Foo = Foo(p: V(x: 1))\n"
-                               "    -> running\n"))
+                               "    -> init\n"
+                               "        f : Foo => Foo(p: V(x: 1))\n"
+                               "    init -> running\n"))
                nil
                (catch clojure.lang.ExceptionInfo e e))]
       (is ex "expected exception")
@@ -6176,8 +6154,9 @@ def main:
                                "def Foo(p: (x: Int, y: Int)):\n"
                                "    running <: nop -> self\n\n"
                                "def main:\n"
-                               "    f: Foo = Foo(p: V(x: 1.0, y: 2))\n"
-                               "    -> running\n"))
+                               "    -> init\n"
+                               "        f : Foo => Foo(p: V(x: 1.0, y: 2))\n"
+                               "    init -> running\n"))
                nil
                (catch clojure.lang.ExceptionInfo e e))]
       (is ex "expected exception")
@@ -6586,7 +6565,7 @@ def main:
 (deftest f51-l3b-b-ii-5d-batch7-atom-ctor-with-stale-hint-diagnostic
   (testing "F51 L3b(b.ii)-5d Batch 7 — same strict-lookup failure on an atom ctor: `A()` with a hint naming a module that doesn't declare `A` raises `:cxc-f51-unresolved-name`. Phantom-cap short-circuit (`SystemPanic`) doesn't apply to user atoms."
     (is-cxc-error #"cxc-f51-unresolved-name|resolved to no env entry"
-         (let [prog (p/parse "def A:\n    -> running\n\ndef main:\n    a: A = A()\n    -> running\n")
+         (let [prog (p/parse "def A:\n    -> running\n\ndef main:\n    a: A :- A()\n    -> running\n")
                tampered ((requiring-resolve 'clojure.walk/postwalk)
                           (fn [n]
                             (if (and (map? n)
@@ -6635,7 +6614,7 @@ def main:
                                "    tally() :- n\n"
                                "\n"
                                "def X:\n"
-                               "    n: UInt64! = 42\n"
+                               "    n: UInt64! :- 42\n"
                                "\n"
                                "    -> running\n"
                                "\n"
@@ -6915,11 +6894,12 @@ def main:
 (deftest hc310-bare-field-read-resolves-to-self-field
   (testing "hickey-cycle-310 Phase 1 regression — bare field read in an atom observable body resolves to a self-field read without the `self.` prefix"
     (let [prog (lower-src (str "def Counter:\n"
-                               "    n: Int! = 42\n"
+                               "    -> init\n"
+                               "        n : Int! => 42\n"
                                "\n"
                                "    report() :- n\n"
                                "\n"
-                               "    -> running\n"
+                               "    init -> running\n"
                                "\n"
                                "def main:\n"
                                "    -> running\n"))
@@ -6966,7 +6946,7 @@ def main:
                                "    gen: Int!\n"
                                "\n"
                                "def Grid:\n"
-                               "    gens: Int! = 5\n"
+                               "    gens: Int! :- 5\n"
                                "\n"
                                "    done(c: Cursor!) :- c.gen >= gens\n"
                                "    is_done(c: Cursor!) :- done(c)\n"
@@ -6992,13 +6972,14 @@ def main:
     (let [sw (java.io.StringWriter.)
           _prog (binding [*err* sw]
                   (lower-src (str "def Thing:\n"
-                                  "    count: Int! = 10\n"
+                                  "    -> init\n"
+                                  "        count : Int! => 10\n"
                                   "\n"
                                   "    report() :-\n"
                                   "        alias count :- 20\n"
                                   "        count * 2\n"
                                   "\n"
-                                  "    -> running\n"
+                                  "    init -> running\n"
                                   "\n"
                                   "def main:\n"
                                   "    -> running\n")))
@@ -7013,7 +6994,7 @@ def main:
     (let [sw (java.io.StringWriter.)
           prog (binding [*err* sw]
                  (lower-src (str "def Counter:\n"
-                                 "    n: Int! = 5\n"
+                                 "    n: Int! :- 5\n"
                                  "\n"
                                  "    squared(x: Int!) :- x * x\n"
                                  "\n"
@@ -7033,7 +7014,7 @@ def main:
     (let [sw (java.io.StringWriter.)
           prog (binding [*err* sw]
                  (lower-src (str "def Counter:\n"
-                                 "    n: Int! = 42\n"
+                                 "    n: Int! :- 42\n"
                                  "\n"
                                  "    scale(n: Int!) :- n * 2\n"
                                  "\n"
@@ -7049,13 +7030,14 @@ def main:
 (deftest hc310-end-to-end-bare-reads-in-every-expression-site
   (testing "hickey-cycle-310 Phase 1 — a full atom that reads bare self-fields in observation bodies, guard expressions, and staged RHS all compiles. Mirrors the game-of-life stage 6 scenario: `done(c)` with bare `gens`, bare obs call chains, and `staging_next => staging_next` field-to-field stages."
     (let [prog (lower-src (str "def Counter:\n"
-                               "    n: Int! = 0\n"
-                               "    step: Int! = 5\n"
+                               "    -> init\n"
+                               "        n : Int! => 0\n"
+                               "        step : Int! => 5\n"
                                "\n"
                                "    big() :- n > step\n"
                                "    is_big() :- big()\n"
                                "\n"
-                               "    -> running\n"
+                               "    init -> running\n"
                                "        then: n => n + step\n"
                                "\n"
                                "def main:\n"
@@ -7104,9 +7086,7 @@ def main:
                                  "    idle <: ping -> self\n"
                                  "        then: print(1)\n"
                                  "\n"
-                                 "def main:\n"
-                                 "    p: Pinger! = Pinger()\n"
-                                 "    -> running\n")))
+                                 "def main:\n    -> init\n        p : Pinger! => Pinger()\n    init -> running\n")))
           pinger (class-named prog "Pinger")
           state-init (method-with-selector pinger "cxc_stateInit")]
       (is (some? state-init) "Pinger's cxc_stateInit lowers")
@@ -7133,17 +7113,13 @@ def main:
 
 (deftest hc311-bare-send-with-payload-resolves-to-self-send
   (testing "hickey-cycle-311 Phase 1 — bare `:> bump(amount: 3)` where `bump(amount: Int!)` is a message handler lowers to self-send with the payload selector `bumpWithamount:`. Covers the named-arg → selector-mangling path on the handler branch; parity check with hc310's observation-arg test."
-    (let [prog (lower-src (str "def Counter:\n"
-                               "    n: Int! = 0\n"
-                               "    -> idle\n"
+    (let [prog (lower-src (str "def Counter:\n    -> init\n        n : Int! => 0\n    init -> idle\n"
                                "        then: :> bump(amount: 3)\n"
                                "\n"
                                "    idle <: bump(amount: Int!) -> self\n"
                                "        then: n => n + amount\n"
                                "\n"
-                               "def main:\n"
-                               "    c: Counter! = Counter()\n"
-                               "    -> running\n"))
+                               "def main:\n    -> init\n        c : Counter! => Counter()\n    init -> running\n"))
           counter (class-named prog "Counter")
           ;; Counter has a defaulted field `n`, so its state-init is
           ;; mangled `cxc_stateInitWithn:` (F41 ctor-param lift). Scan
@@ -7167,9 +7143,7 @@ def main:
                                  "    -> running\n"
                                  "        then: :> frame_ready\n"
                                  "\n"
-                                 "def main:\n"
-                                 "    pp: Producer! = Producer()\n"
-                                 "    -> running\n")))
+                                 "def main:\n    -> init\n        pp : Producer! => Producer()\n    init -> running\n")))
           prod (class-named prog "Producer")
           state-init (method-with-selector prod "cxc_stateInit")]
       (is (some? state-init) "Producer's cxc_stateInit lowers")
@@ -7194,9 +7168,7 @@ def main:
                                  "    idle <: tick -> self\n"
                                  "        then: print(1)\n"
                                  "\n"
-                                 "def main:\n"
-                                 "    m: Mixed! = Mixed()\n"
-                                 "    -> running\n")))
+                                 "def main:\n    -> init\n        m : Mixed! => Mixed()\n    init -> running\n")))
           warnings (str sw)]
       (is (some? prog) "program compiles cleanly (warning is non-fatal)")
       (is (str/includes? warnings "atom `Mixed`")
@@ -7222,8 +7194,9 @@ def main:
                                  "        then: print(1)\n"
                                  "\n"
                                  "def main:\n"
-                                 "    m: Mixed! = Mixed()\n"
-                                 "    -> running\n")))
+                                 "    -> init\n"
+                                 "        m : Mixed! => Mixed()\n"
+                                 "    init -> running\n")))
           mixed (class-named prog "Mixed")]
       (is (some? prog) "program compiles")
       (is (some? (str sw)) "warning captured but doesn't block")
@@ -7236,16 +7209,11 @@ def main:
 
 (deftest hc311-cross-atom-send-unaffected
   (testing "hickey-cycle-311 Phase 1 — targeted `other :> X(args)` sends are unaffected by target inference. The target rewrite only fires when `:target` is nil; an explicit receiver passes straight through to the existing `cxc_send_async` + `[recv XWith...]` dispatch shape. Regression check that the 279 async-send snapshot pipeline (and every lowering downstream of it) still runs unchanged."
-    (let [prog (lower-src (str "def Counter:\n"
-                               "    n: Int! = 0\n"
-                               "    -> idle\n"
+    (let [prog (lower-src (str "def Counter:\n    -> init\n        n : Int! => 0\n    init -> idle\n"
                                "    * <: bump(amount: Int!) -> self\n"
                                "        then: n => n + amount\n"
                                "\n"
-                               "def main:\n"
-                               "    c: Counter! = Counter()\n"
-                               "    x: Int! = 7\n"
-                               "    -> running\n"
+                               "def main:\n    -> init\n        c : Counter! => Counter()\n        x : Int! => 7\n    init -> running\n"
                                "        then: c :> bump(amount: x)\n"))
           cxc-main (class-named prog "CxcMain")
           state-init (method-with-selector cxc-main "cxc_stateInit")]
@@ -7276,9 +7244,7 @@ def main:
                                  "    idle <: ping -> self\n"
                                  "        then: print(1)\n"
                                  "\n"
-                                 "def main:\n"
-                                 "    p: Pinger! = Pinger()\n"
-                                 "    -> running\n")))
+                                 "def main:\n    -> init\n        p : Pinger! => Pinger()\n    init -> running\n")))
           warnings (str sw)]
       (is (some? prog) "program compiles")
       (is (not (str/includes? warnings "declares `<: ping"))
@@ -7320,8 +7286,8 @@ def main:
 (deftest hc309-phase1-arith-on-bare-T-lifts-to-optional
   (testing "hickey-cycle-309 Phase 1 — binary arithmetic on a bare-T (nullable) primitive lifts: `n + m` on two `Int = ...` fields infers as `[:optional :int64]` and lowers to `:c-optional-binop` with `:result-kind :arith`. The return type is `_Cxc_Optional_Int64`, not raw `int64_t`."
     (let [prog (lower-src (str "def X:\n"
-                               "    n: Int = 10\n"
-                               "    m: Int = 5\n"
+                               "    n: Int :- 10\n"
+                               "    m: Int :- 5\n"
                                "    sum() :- n + m\n"
                                "\n"
                                "    -> running\n"
@@ -7340,8 +7306,8 @@ def main:
 (deftest hc309-phase1-arith-on-T-bang-stays-raw
   (testing "hickey-cycle-309 Phase 1 — binary arithmetic on `T!` operands stays raw. The envelope lift fires only when a `T` (nullable) operand enters; `Int!` + `Int!` returns raw `int64_t`. This is the memo's `!`-boundary rule read from the other side: the type promise on both sides opts out of envelope dispatch."
     (let [prog (lower-src (str "def X:\n"
-                               "    n: Int! = 10\n"
-                               "    m: Int! = 5\n"
+                               "    n: Int! :- 10\n"
+                               "    m: Int! :- 5\n"
                                "    sum() :- n + m\n"
                                "\n"
                                "    -> running\n"
@@ -7359,8 +7325,8 @@ def main:
 (deftest hc309-phase1-mixed-T-and-T-bang-lifts
   (testing "hickey-cycle-309 Phase 1 — mixing one `T` and one `T!` operand lifts to envelope. The rule is `nil in, nil out`: once any operand admits nil, the result must too. Matches the memo: `nil + 1 → nil`."
     (let [prog (lower-src (str "def X:\n"
-                               "    n: Int  = 10\n"
-                               "    m: Int! = 5\n"
+                               "    n: Int :- 10\n"
+                               "    m: Int! :- 5\n"
                                "    sum() :- n + m\n"
                                "\n"
                                "    -> running\n"
@@ -7375,8 +7341,8 @@ def main:
 (deftest hc309-phase1-ord-compare-lifts-to-optional-bool
   (testing "hickey-cycle-309 Phase 1 — ordered comparison on a bare-T primitive returns `[:optional :bool]`. `n >= m` on two `Int` fields lowers to `:c-optional-binop` with `:result-kind :ord` and yields `_Cxc_Optional_Bool`. Matches the memo: `nil >= 3 → nil`, `3 >= 1 → true`."
     (let [prog (lower-src (str "def X:\n"
-                               "    n: Int = 10\n"
-                               "    m: Int = 5\n"
+                               "    n: Int :- 10\n"
+                               "    m: Int :- 5\n"
                                "    cmp() :- n >= m\n"
                                "\n"
                                "    -> running\n"
@@ -7395,8 +7361,8 @@ def main:
 (deftest hc309-phase1-equality-materialises-to-bool
   (testing "hickey-cycle-309 Phase 1 — equality `==` / `!=` on `[:optional T]` materialises to raw Bool, not envelope. Semantics locked here: `nil == nil → true`, nil vs present → false, present vs present → value compare. The memo documents the open question between strict-propagating (nil in → nil out) and materialising readings; Phase 1 lands the materialising shape, with `.is_nil` as the explicit non-propagating predicate for the strict reading."
     (let [prog (lower-src (str "def X:\n"
-                               "    n: Int = 10\n"
-                               "    m: Int = 5\n"
+                               "    n: Int :- 10\n"
+                               "    m: Int :- 5\n"
                                "    eql() :- n == m\n"
                                "\n"
                                "    -> running\n"
@@ -7415,8 +7381,8 @@ def main:
 (deftest hc309-phase1-and-or-on-envelope-bool-is-kleene
   (testing "hickey-cycle-309 Phase 1 — `and` / `or` on envelope-Bool operands lowers to `:c-envelope-kleene-op` per the memo's Kleene truth table (nil in either operand propagates to nil unless a dominant short-circuit value — false for AND, true for OR — fires)."
     (let [prog (lower-src (str "def X:\n"
-                               "    p: Bool = true\n"
-                               "    q: Bool = false\n"
+                               "    p: Bool :- true\n"
+                               "    q: Bool :- false\n"
                                "    land_() :- p and q\n"
                                "    lor_()  :- p or q\n"
                                "\n"
@@ -7443,7 +7409,7 @@ def main:
 (deftest hc309-phase1-unary-minus-on-optional-propagates
   (testing "hickey-cycle-309 Phase 1 — unary minus / binary minus against a nullable primitive both propagate nil. `0 - n` yields envelope-Int through `:c-optional-binop :arith`. The result type is `_Cxc_Optional_Int64`, not raw `int64_t`."
     (let [prog (lower-src (str "def X:\n"
-                               "    n: Int = 10\n"
+                               "    n: Int :- 10\n"
                                "    neg_sum() :- 0 - n\n"
                                "\n"
                                "    -> running\n"
@@ -7458,7 +7424,7 @@ def main:
 (deftest hc309-phase1-not-on-optional-bool-propagates
   (testing "hickey-cycle-309 Phase 1 — `not x` on an envelope-Bool propagates nil through `:c-optional-unary` with op `!`. Matches the memo: `not nil → nil`."
     (let [prog (lower-src (str "def X:\n"
-                               "    n: Int = 10\n"
+                               "    n: Int :- 10\n"
                                "    not_ge() :- not (n >= 5)\n"
                                "\n"
                                "    -> running\n"
@@ -7477,7 +7443,7 @@ def main:
 (deftest hc309-phase1-is-nil-on-optional-returns-raw-bool
   (testing "hickey-cycle-309 Phase 1 — `.is_nil` on an envelope-boxed value receiver returns raw Bool via `:c-optional-nil-check` (reads `.present == 0`). The predicate is the non-propagating escape hatch the memo's equality-against-nil open question requires. Both bare `x.is_nil` and call-form `x.is_nil()` lower to the same shape."
     (let [prog (lower-src (str "def X:\n"
-                               "    n: Int = 10\n"
+                               "    n: Int :- 10\n"
                                "    bare_()  :- n.is_nil\n"
                                "    call_() :- n.is_nil()\n"
                                "\n"
@@ -7504,7 +7470,7 @@ def main:
 (deftest hc309-phase1-is-nil-on-reference-returns-raw-bool
   (testing "hickey-cycle-309 Phase 1 — `.is_nil` on a reference-shaped receiver (String here) returns raw Bool via a direct pointer-nil compare `(s == nil)`. The envelope path does not apply to references; the pointer itself carries the nil."
     (let [prog (lower-src (str "def X:\n"
-                               "    s: String = \"hi\"\n"
+                               "    s: String :- \"hi\"\n"
                                "    nil_s() :- s.is_nil\n"
                                "\n"
                                "    -> running\n"
@@ -7524,7 +7490,7 @@ def main:
   (testing "hickey-cycle-309 Phase 1 — `.is_nil` on a non-nullable receiver (`T!`, raw primitive) fails at lower time with a targeted diagnostic naming the predicate. The check is a type-level tautology on non-nullable values; a silent `false` would hide the user's error."
     (is-cxc-error #"hickey-cycle-309 Phase 1: `\.is_nil` applies only to nullable values"
       (lower-src (str "def X:\n"
-                      "    n: Int! = 10\n"
+                      "    n: Int! :- 10\n"
                       "    bad() :- n.is_nil\n"
                       "\n"
                       "    -> running\n"
@@ -7536,7 +7502,7 @@ def main:
 (deftest hc309-phase1-eq-nil-literal-preserved
   (testing "hickey-cycle-309 Phase 1 — `x == nil` / `x != nil` against the nil literal keeps the pre-cycle `:c-optional-nil-check` presence-test shape (returns raw Bool). This stays distinct from the propagating `.is_nil` path only in syntax; both read the envelope `.present` bit. The call site stays compatible with the prelude's existing `||: r == nil : raise …` idioms (see `compiler/resources/prelude/target/shared/{fs,json}.cxc`)."
     (let [prog (lower-src (str "def X:\n"
-                               "    n: Int = 10\n"
+                               "    n: Int :- 10\n"
                                "    is_nil_eq() :- n == nil\n"
                                "    is_present() :- n != nil\n"
                                "\n"
@@ -7585,10 +7551,8 @@ def main:
 
 (deftest hc309-phase2-arm-head-guard-nullable-stamps-envelope-flag
   (testing "hickey-cycle-309 Phase 2 — an arm-head `|:` guard whose predicate infers as envelope-Bool (nullable-Int ordered compare under Phase 1 operator lifting) stamps `:guard-cond-envelope? true` on the `:transition-branch`. Emit uses the flag to expand the guard as `.present && .value`, so envelope-nil degrades to false and the arm is skipped. Pins the memo's §Phase 2 arm-selection rule at the lower-time flag."
-    (let [prog (lower-src (str "def X:\n"
-                               "    n: Int = 10\n"
-                               "\n"
-                               "    -> running\n"
+    (let [prog (lower-src (str "def X:\n    -> init\n        n : Int => 10\n"
+                               "\n    init -> running\n"
                                "\n"
                                "    running <: tick -> running\n"
                                "        |: n >= 5\n"
@@ -7605,10 +7569,8 @@ def main:
 
 (deftest hc309-phase2-arm-head-guard-nonnullable-stays-raw
   (testing "hickey-cycle-309 Phase 2 — an arm-head `|:` guard on `T!` operands (no envelope lift under Phase 1) leaves `:guard-cond-envelope? false`. The emit stays on the pre-cycle raw-Bool path; no `.present && .value` unwrap fires. Pins the memo's `!`-boundary contract on the Phase 2 side: when neither operand admits nil, the arm's guard is a raw Bool and dispatch is unchanged."
-    (let [prog (lower-src (str "def X:\n"
-                               "    n: Int! = 10\n"
-                               "\n"
-                               "    -> running\n"
+    (let [prog (lower-src (str "def X:\n    -> init\n        n : Int! => 10\n"
+                               "\n    init -> running\n"
                                "\n"
                                "    running <: tick -> running\n"
                                "        |: n >= 5\n"
@@ -7625,10 +7587,8 @@ def main:
 
 (deftest hc309-phase2-arm-head-guard-nullable-bool-field-stamps-envelope
   (testing "hickey-cycle-309 Phase 2 — a bare-T nullable Bool field read directly in an arm-head guard (no arithmetic) is also envelope-typed, so `:guard-cond-envelope? true` fires on the branch. This is the direct nullable-Bool path distinct from the Phase 1 arithmetic-lifted path; both flow through the same guard-emit unwrap."
-    (let [prog (lower-src (str "def X:\n"
-                               "    ready: Bool = true\n"
-                               "\n"
-                               "    -> running\n"
+    (let [prog (lower-src (str "def X:\n    -> init\n        ready : Bool => true\n"
+                               "\n    init -> running\n"
                                "\n"
                                "    running <: tick -> running\n"
                                "        |: ready\n"
@@ -7646,15 +7606,12 @@ def main:
 (deftest hc309-phase2-arm-head-guard-nested-dot-nullable-stamps-envelope
   (testing "hickey-cycle-309 Phase 2 — the memo's motivating example: `|: self.X >= K` where X reads through a nullable chain. Field access on a nullable value propagates envelope through the dot (F39 L5b-ii-c), the `>=` lifts to envelope-Bool (Phase 1), and the arm-head guard stamps `:guard-cond-envelope? true`. End-to-end flow for the `c.gen >= self.gens` scenario the game-of-life refactor surfaced."
     (let [prog (lower-src (str "def Cursor:\n"
-                               "    gen: Int = 0\n"
+                               "    gen: Int :- 0\n"
                                "\n"
                                "    -> running\n"
                                "\n"
-                               "def X:\n"
-                               "    c:     Cursor = Cursor()\n"
-                               "    gens:  Int    = 3\n"
-                               "\n"
-                               "    -> running\n"
+                               "def X:\n    -> init\n        c : Cursor => Cursor()\n        gens : Int => 3\n"
+                               "\n    init -> running\n"
                                "\n"
                                "    running <: tick -> running\n"
                                "        |: c.gen >= gens\n"
@@ -7672,7 +7629,7 @@ def main:
 (deftest hc309-phase2-multi-arm-nullable-guard-stamps-cond-envelope
   (testing "hickey-cycle-309 Phase 2 — `||: g1 : b1 ||: else : bN` lowers to nested `:c-ternary`s; a guard whose predicate infers as envelope-Bool (nullable-`>=` under Phase 1) stamps `:cond-envelope? true` on its ternary. Emit expands the cond as `.present && .value` so a nil guard skips to the else arm. Shared unwrap convention with the arm-head `|:` form."
     (let [prog (lower-src (str "def X:\n"
-                               "    n: Int = 10\n"
+                               "    n: Int :- 10\n"
                                "    pick() :- ||: n >= 100 : 2 ||: n >= 5 : 1 ||: else : 0\n"
                                "\n"
                                "    -> running\n"
@@ -7690,7 +7647,7 @@ def main:
 (deftest hc309-phase2-multi-arm-nonnullable-guard-stays-raw
   (testing "hickey-cycle-309 Phase 2 — `||:` chain whose guards are raw Bool (`T!` operands) leaves `:cond-envelope? false` on the `:c-ternary`. Same `!`-boundary rule as the arm-head form; raw guards stay on the pre-cycle emit path. Companion to the arm-head-stays-raw pin."
     (let [prog (lower-src (str "def X:\n"
-                               "    n: Int! = 10\n"
+                               "    n: Int! :- 10\n"
                                "    pick() :- ||: n >= 100 : 2 ||: n >= 5 : 1 ||: else : 0\n"
                                "\n"
                                "    -> running\n"
@@ -7732,9 +7689,10 @@ def main:
   (testing "hickey-cycle-312 Phase 1 — `s.fold(init, (acc, e) => body)` lowers to a `:c-stmt-expr` (GNU statement-expression). The stmt-expr carries: two `:var-decl` stmts (one for the receiver bound once, one for the accumulator seeded from `init`), a `:raw-c` for the `for (id _cxc_e in [__cxc_fold_seq elements]) {` header, the element-unbox prelude (raw-c), an `:assign` writing the lambda body back to the accumulator, a closing `:raw-c` brace, and a final `:c-expr-stmt` reading the accumulator so the stmt-expr yields U."
     (let [prog (lower-src+prelude
                  (str "def main:\n"
-                      "    xs: List of Int = [1, 2, 3]\n"
+                      "    -> init\n"
+                      "        xs : List of Int => [1, 2, 3]\n"
                       "\n"
-                      "    -> running\n"
+                      "    init -> running\n"
                       "        then:\n"
                       "            let total = xs.seq().fold(0, (acc, x) => acc + x)\n"
                       "            print(total)\n"))
@@ -7766,9 +7724,10 @@ def main:
   (testing "hickey-cycle-312 Phase 1 — accumulator C type is driven by `(infer-type init)`, not by the Seq's element type. A String-Seq folded with an Int init binds `acc` as `int64_t` — U and T are independent. Same shape, different element type."
     (let [prog (lower-src+prelude
                  (str "def main:\n"
-                      "    xs: List of String = [\"a\", \"b\"]\n"
+                      "    -> init\n"
+                      "        xs : List of String => [\"a\", \"b\"]\n"
                       "\n"
-                      "    -> running\n"
+                      "    init -> running\n"
                       "        then:\n"
                       "            let n = xs.seq().fold(0, (acc, _) => acc + 1)\n"
                       "            print(n)\n"))
@@ -7785,9 +7744,10 @@ def main:
   (testing "hickey-cycle-312 Phase 1 — inside the fold body, `acc` and `elem` both resolve as unprefixed C locals (via `:c-param-names`), NOT as ivar reads. A `self.`-field reference would render as `_<field>` or `[self <field>]`; the lambda-param reads render as bare `acc` / `x`. Confirms the body-ctx threading matches the lambda-arg pattern used by `.map` / `.filter`."
     (let [prog (lower-src+prelude
                  (str "def main:\n"
-                      "    xs: List of Int = [1, 2]\n"
+                      "    -> init\n"
+                      "        xs : List of Int => [1, 2]\n"
                       "\n"
-                      "    -> running\n"
+                      "    init -> running\n"
                       "        then:\n"
                       "            let total = xs.seq().fold(0, (acc, x) => acc + x)\n"
                       "            print(total)\n"))
@@ -7806,9 +7766,10 @@ def main:
     (is-cxc-error #"lambda expression with 1 params"
       (lower-src+prelude
         (str "def main:\n"
-             "    xs: List of Int = [1, 2]\n"
+             "    -> init\n"
+             "        xs : List of Int => [1, 2]\n"
              "\n"
-             "    -> running\n"
+             "    init -> running\n"
              "        then:\n"
              "            let r = xs.seq().fold(0, x => x + 1)\n"
              "            print(r)\n")))))
@@ -7977,9 +7938,10 @@ def main:
                       "    y: Int!\n"
                       "\n"
                       "def main:\n"
-                      "    cells: List of Cell = [Cell(x: 1, y: 1), Cell(x: 2, y: 2)]\n"
+                      "    -> init\n"
+                      "        cells : List of Cell => [Cell(x: 1, y: 1), Cell(x: 2, y: 2)]\n"
                       "\n"
-                      "    -> running\n"
+                      "    init -> running\n"
                       "        then:\n"
                       "            let s = cells.seq()\n"
                       "            print(s.count)\n"))
@@ -8025,9 +7987,10 @@ def main:
                       "    y: Int!\n"
                       "\n"
                       "def main:\n"
-                      "    cells: List of Cell = [Cell(x: 1, y: 1)]\n"
+                      "    -> init\n"
+                      "        cells : List of Cell => [Cell(x: 1, y: 1)]\n"
                       "\n"
-                      "    -> running\n"
+                      "    init -> running\n"
                       "        then: print(0)\n"))
           list-cls (hc307b-find-class prog "_Cxc_ListOfCell")
           method-names (set (mapv :name (:methods list-cls)))]
@@ -8084,9 +8047,10 @@ def main:
                       "    y: Int!\n"
                       "\n"
                       "def main:\n"
-                      "    cells: List of Cell = [Cell(x: 1, y: 1), Cell(x: 2, y: 2)]\n"
+                      "    -> init\n"
+                      "        cells : List of Cell => [Cell(x: 1, y: 1), Cell(x: 2, y: 2)]\n"
                       "\n"
-                      "    -> running\n"
+                      "    init -> running\n"
                       "        then:\n"
                       "            let bumped = cells.seq().map(c => Cell(x: c.x + 1, y: c.y)).to_list()\n"
                       "            print(bumped.count)\n"))

@@ -4,12 +4,13 @@ def Pair:
 
 def main:
     use console: Console
-    pairs: List of Pair = [
+    -> init
+        pairs : List of Pair => [
         Pair(x: 1, y: 10),
         Pair(x: 2, y: 20),
         Pair(x: 3, y: 30)
     ]
 
-    -> running
+    init -> running
         console.write(pairs.count.to_string())
         pairs.for_each(p => console.write((p.x + p.y).to_string()))

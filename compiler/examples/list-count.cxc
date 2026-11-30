@@ -1,6 +1,7 @@
 def main:
     use console: Console
-    xs: List of Int = [10, 20, 30, 40]
+    -> init
+        xs : List of Int => [10, 20, 30, 40]
 
-    -> running
+    init -> running
         console.write(xs.count.to_string())
