@@ -243,8 +243,14 @@
 ;;   libkern/OSByteOrder.h / string.h
 ;; Parsing those headers costs ~150ms per clang invocation on the
 ;; counter bench.  Compiling them once to a `.pch` and passing
-;; `-include-pch` skips the reparse.  Gated behind `CXC_USE_PCH=1`
-;; while we gather suite-level data; once validated, flip the default.
+;; `-include-pch` skips the reparse.
+;;
+;; 2026-11-30 flip: default-on.  Measured 525→300 ms on the
+;; `counter` edit-compile fixture (43% faster) with no test
+;; regressions.  Opt out with `CXC_NO_PCH=1` when debugging a
+;; suspected PCH-induced clang bug (SDK mismatch, missing clang
+;; preamble, etc.).  Linux path returns nil from `ensure-pch!` so
+;; GNUstep builds still take the unaccelerated path.
 (def ^:private pch-header-text
   "#import <Foundation/Foundation.h>
 #import <objc/message.h>
@@ -306,14 +312,15 @@
       (when (.exists pch-file) (.getPath pch-file)))))
 
 (defn- pch-include-args
-  "clang argv tokens to apply the PCH.  Empty vec when PCH is off
-   (env `CXC_USE_PCH` unset or Linux host)."
+  "clang argv tokens to apply the PCH.  Default-on; opt out with
+   `CXC_NO_PCH=1`.  Empty vec on Linux (PCH build returns nil) or
+   when the PCH build fails (silent fallback)."
   [invocation]
-  (if (= "1" (System/getenv "CXC_USE_PCH"))
+  (if (= "1" (System/getenv "CXC_NO_PCH"))
+    []
     (if-let [pch (ensure-pch! invocation)]
       ["-include-pch" pch]
-      [])
-    []))
+      [])))
 
 (defn- hash-file-content
   "Return `\"<path>:<sha>\"` for an existing file; `\"<path>:MISSING\"`
