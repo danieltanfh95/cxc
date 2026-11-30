@@ -7,10 +7,10 @@
 # string/bool/double/data variants.
 
 def plugin:
-    name:    String!       = "prefs"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                          max: SemVer(2, 0, 0))
+    name    : String!       :- "prefs"
+    version : SemVer!       :- SemVer(0, 1, 0)
+    compat  : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                            max: SemVer(2, 0, 0))
 
     foreign "cxc_prefs":
         symbol "cxc_prefs_get_int"  -> (CString, Int32) -> Int32

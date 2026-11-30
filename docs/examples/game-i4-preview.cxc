@@ -28,12 +28,14 @@
 # ---------------------------------------------------------------------
 
 def Player:
-    x:  Int = 0
-    y:  Int = 0
-    hp: Int = 100
+    -> init
+        x  : Int => 0
+        y  : Int => 0
+        hp : Int => 100
+    init -> alive
 
-    # I1: no bare `-> alive` — `alive` is inferred (first phase
-    # named in a transition source).
+    # I1: `alive` is inferred (first phase named in a transition source)
+    # once init chains in.
     # I2/I3: `then:` carries the field commits AND the self-emit
     # in one clause. `:> moved(...)` reads pre-transition x/y
     # (F33 snapshot) and adds dx/dy.
@@ -78,7 +80,10 @@ def Player:
 def Enemy:
     use console: Console
     player: Player     # who we watch (immutable — assigned at ctor)
-    hp:     Int = 40
+
+    -> init
+        hp : Int => 40
+    init -> idle
 
     # --- Cross-agent subscriptions (I4) --------------------------
     # `hunting <: player.moved(...)` — same shape as a self-msg
@@ -130,11 +135,13 @@ def Enemy:
 # ---------------------------------------------------------------------
 
 def main:
-    player: Player = Player()
-    goblin: Enemy  = Enemy(player: player)
+    -> init
+        player : Player => Player()
+        goblin : Enemy  => Enemy(player: player)
+    init -> running
 
-    # I1: no bare `-> running` — inferred as initial (first phase
-    # named in a transition source).
+    # I1: `running` is inferred as the first non-init phase through
+    # the chain above and the transition sources below.
 
     running <: aggro -> running
             # I6: prefix `|>` over a call expression. Every send is

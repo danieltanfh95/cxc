@@ -8,11 +8,11 @@
 # Build + boot via build.sh in this directory.
 
 def plugin:
-    name:          String!       = "ios-hello"
-    version:       SemVer!       = SemVer(0, 1, 0)
-    compat:        VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                                max: SemVer(2, 0, 0))
-    runtime_shape: RuntimeShape! = RuntimeShape.uikit
+    name          : String!       :- "ios-hello"
+    version       : SemVer!       :- SemVer(0, 1, 0)
+    compat        : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                                  max: SemVer(2, 0, 0))
+    runtime_shape : RuntimeShape! :- RuntimeShape.uikit
 
 def main:
     use console: Console

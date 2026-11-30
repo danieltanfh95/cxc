@@ -15,9 +15,9 @@ def main:
     use audio:  Audio
     use prefs:  Prefs
 
-    total_dots: Int32! = 0
-
-    -> running
+    -> init
+        total_dots : Int32! => 0
+    init -> running
     running <: did_launch(window: Any!) -> playing
         canvas.install(window)
         canvas.clear(20, 20, 24)

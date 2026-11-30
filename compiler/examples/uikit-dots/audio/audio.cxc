@@ -6,10 +6,10 @@
 # calls restart the sound.
 
 def plugin:
-    name:    String!       = "audio"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                          max: SemVer(2, 0, 0))
+    name    : String!       :- "audio"
+    version : SemVer!       :- SemVer(0, 1, 0)
+    compat  : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                            max: SemVer(2, 0, 0))
 
     foreign "cxc_audio":
         symbol "cxc_audio_load"  -> (CString, CString) -> Int32

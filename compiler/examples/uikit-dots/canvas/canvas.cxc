@@ -10,10 +10,10 @@
 # model where UIViews own both responsibilities.
 
 def plugin:
-    name:    String!       = "canvas"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                          max: SemVer(2, 0, 0))
+    name    : String!       :- "canvas"
+    version : SemVer!       :- SemVer(0, 1, 0)
+    compat  : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                            max: SemVer(2, 0, 0))
 
     foreign "cxc_canvas":
         symbol "cxc_canvas_install"      -> (Any) -> Int32

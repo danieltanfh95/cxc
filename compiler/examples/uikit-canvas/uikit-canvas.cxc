@@ -12,10 +12,11 @@ from uikit import UIKit
 def main:
     use console: Console
     use uikit: UIKit
-    taps:   Int32! = 0
-    frames: Int32! = 0
 
-    -> running
+    -> init
+        taps   : Int32! => 0
+        frames : Int32! => 0
+    init -> running
     running <: did_launch(window: Any!) -> painted
         uikit.init(window)
         uikit.paint_background(30, 120, 140)

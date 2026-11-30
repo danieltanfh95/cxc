@@ -8,10 +8,10 @@
 # timers) can paint without threading the window field themselves.
 
 def plugin:
-    name:    String!       = "uikit"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                          max: SemVer(2, 0, 0))
+    name    : String!       :- "uikit"
+    version : SemVer!       :- SemVer(0, 1, 0)
+    compat  : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                            max: SemVer(2, 0, 0))
 
     foreign "cxc_uikit":
         symbol "cxc_uikit_init"                 -> (Any) -> Int32

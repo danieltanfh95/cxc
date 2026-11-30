@@ -10088,7 +10088,25 @@
          :rhs  rhs})
 
       :else
-      (let [rhs (if d (lower-expr d ctx) {:node :int :value 0})]
+      (let [rhs (if d
+                  (lower-expr d ctx)
+                  (let [cxc-ty (:cxc-ty field)]
+                    (cond
+                      ;; hickey-cycle-314 T17 — record-typed fields staged
+                      ;; via `-> init` get a typed compound-literal zero
+                      ;; so clang accepts the pre-staging slot assignment
+                      ;; (`_f = 0LL` fails type-check for struct storage).
+                      ;; An empty fields vector emits `((T){})`, which
+                      ;; clang in C23 / GNU C treats as the all-zeros
+                      ;; initializer; equivalent to `(T){0}`.
+                      (contains? (:record-env ctx) cxc-ty)
+                      {:node :struct-lit :type (:c-type field) :fields []}
+                      ;; Scalars, enums, and pointers keep the legacy 0
+                      ;; literal; enum ivars are int-shaped under the
+                      ;; hood and ARC-pointer ivars accept the implicit
+                      ;; conversion from an integer-zero to nil.
+                      :else
+                      {:node :int :value 0})))]
         {:node :assign
          :lhs  {:node :name :sym (str "_" (:name field))}
          :rhs  rhs}))))

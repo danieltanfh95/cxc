@@ -50,16 +50,16 @@ def AgentTools:
         env_vars.get_or(name, "")
 
 def Agent(user_task: String!):
-    ctx:       List of Message  = []
-    pending:   List of ToolCall = []
-    step:      Int            = 0
-    max_steps: Int            = 20
-
     use console: Console
     use claude:  Claude
     use tools:   AgentTools
 
-    -> planning
+    -> init
+        ctx       : List of Message  => []
+        pending   : List of ToolCall => []
+        step      : Int              => 0
+        max_steps : Int              => 20
+    init -> planning
         ctx => ctx.append(Message(role: Role.system, content: system_prompt()))
         ctx => ctx.append(Message(role: Role.user, content: user_task))
         |> claude.chat(messages: ctx)
@@ -150,7 +150,8 @@ def Agent(user_task: String!):
 def main:
     use args: Args
 
-    task:  String! = args.get_or(index: 1, default: "hello")
-    agent: Agent   = Agent(user_task: task)
-    -> running
+    -> init
+        task  : String! => args.get_or(index: 1, default: "hello")
+        agent : Agent   => Agent(user_task: task)
+    init -> running
     running <: agent.done -> end
