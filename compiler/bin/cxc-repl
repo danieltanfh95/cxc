@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# cxc-repl — rlwrap-wrapped client for the in-binary REPL socket.
+#
+# Interactive mode gets readline line-editing, up-arrow history, and
+# tab completion over the known op set. One-shot mode falls through
+# to bb directly (rlwrap is for interactive use).
+#
+# Falls back to bare bb when rlwrap isn't installed.
+
+set -eu
+
+here="$(cd "$(dirname "$0")" && pwd)"
+repo_root="$(cd "$here/.." && pwd)"
+client_bb="$repo_root/tools/cxc-repl.bb"
+ops_file="$repo_root/tools/cxc-repl-ops.txt"
+hist_file="${XDG_STATE_HOME:-$HOME/.local/state}/cxc-repl.history"
+mkdir -p "$(dirname "$hist_file")"
+
+interactive=1
+if [[ $# -ge 2 ]]; then
+    interactive=0
+fi
+
+if [[ $interactive -eq 1 ]] && command -v rlwrap >/dev/null 2>&1; then
+    exec rlwrap \
+        -b " " \
+        -f "$ops_file" \
+        -H "$hist_file" \
+        -s 10000 \
+        bb "$client_bb" "$@"
+else
+    if [[ $interactive -eq 1 ]]; then
+        echo "note: install rlwrap for line editing + history + completion" >&2
+    fi
+    exec bb "$client_bb" "$@"
+fi

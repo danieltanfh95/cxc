@@ -7,19 +7,33 @@
 ;;   2. ~/.cache/cxc/cxc-repl-<pid>.sock
 ;;   3. /tmp/cxc-repl-<pid>.sock         (pre-S0 binaries + backcompat)
 ;;
-;; Protocol:
+;; Server protocol (one op per line, newline-terminated):
 ;;   ping
 ;;   atoms
 ;;   read <atom-id> <obs-or-field-name>
 ;;   send <atom-id> <selector>
+;;   send-typed <atom-id> <selector> <json-args>
+;;   restart <atom-id> <arm-tag>
+;;   restarts <atom-id>
+;;   inspect <atom-id>
 ;;   chaos <rate>            ; needs CXC_REPL_CHAOS=1 in the binary's env
 ;;   swap  <class> <sel> <dylib> <symbol>
 ;;   swap_batch <class> <dylib> <sel1> <sym1> <sel2> <sym2> ...
+;;   reflection <class-names|class-field-names|class-method-names|class-phase-names> [cls]
+;;
+;; Client-side ops (resolved locally, no socket traffic):
+;;   doc <Class>              ; show class layout from the shape sidecar
+;;   doc <Class>.<selector>   ; show one arm's guard / arity / source line
+;;   help                     ; this message
 ;;
 ;; Usage:
 ;;   cxc-repl <pid> <op> [args...]     ; one-shot by pid
 ;;   cxc-repl <pid>                    ; interactive — reads stdin lines
 ;;   cxc-repl auto <op> [args...]      ; picks the newest cxc-repl-*.sock
+;;
+;; Readline: run through the `cxc-repl` shell wrapper in bin/ for
+;; rlwrap-backed line editing + history + tab completion. Direct
+;; `bb cxc-repl.bb` works but gives you no editing.
 ;;
 ;; Examples:
 ;;   ./my-binary &                     ; REPL opens on default path
@@ -27,13 +41,14 @@
 ;;   cxc-repl $! atoms
 ;;   cxc-repl auto read 0x104936060 n
 ;;   cxc-repl auto send 0x104936060 bump
+;;   cxc-repl auto doc Counter
+;;   cxc-repl auto doc Counter.bump
 ;;   cxc-repl auto chaos 0.1           ; requires CXC_REPL_CHAOS=1 at launch
-;;
-;; Return: the socket response on stdout, exit 0. Error on stderr with
-;; exit 1 for missing socket / connection failure.
 
 (require '[babashka.fs :as fs]
-         '[clojure.string :as str])
+         '[babashka.process :as p]
+         '[clojure.string :as str]
+         '[cheshire.core :as json])
 
 (import [java.net UnixDomainSocketAddress StandardProtocolFamily]
         [java.nio.channels SocketChannel]
@@ -58,8 +73,6 @@
 (defn- resolve-sock-path [pid]
   (cond
     (= pid "auto")
-    ;; fs/glob skips sockets on some platforms. Walk each candidate
-    ;; directory with the plain File API and pick the newest hit.
     (->> (candidate-socket-dirs)
          (mapcat (fn [dir]
                    (->> (fs/list-dir dir)
@@ -72,9 +85,6 @@
          str)
 
     (re-matches #"\d+" pid)
-    ;; Try each candidate directory for a socket with this pid; return
-    ;; the first that exists. Falls through to the legacy /tmp path
-    ;; as the last candidate when neither XDG nor cache dir has it.
     (or (some (fn [dir]
                 (let [p (str dir "/cxc-repl-" pid ".sock")]
                   (when (fs/exists? p) p)))
@@ -83,6 +93,29 @@
 
     :else
     pid))
+
+(defn- pid-from-sock [sock-path]
+  (when sock-path
+    (when-let [m (re-matches #".*cxc-repl-(\d+)\.sock$" sock-path)]
+      (parse-long (nth m 1)))))
+
+(defn- binary-path-for-pid [pid]
+  (when pid
+    (try
+      (let [res (p/sh ["ps" "-p" (str pid) "-o" "comm="])]
+        (when (zero? (:exit res))
+          (-> (:out res) str/trim)))
+      (catch Exception _ nil))))
+
+(defn- shape-sidecar-for-binary [bin-path]
+  (when (and bin-path (fs/exists? bin-path))
+    (let [p (str bin-path ".shape.json")]
+      (when (fs/exists? p)
+        (try (json/parse-string (slurp p) true)
+             (catch Exception _ nil))))))
+
+(defn- find-shape [sock-path]
+  (some-> sock-path pid-from-sock binary-path-for-pid shape-sidecar-for-binary))
 
 (defn- send-op [sock-path op args]
   (let [msg (if (seq args)
@@ -108,6 +141,101 @@
         (str/trim-newline (.toString sb)))
       (finally (.close ch)))))
 
+(defn- format-arm [arm]
+  (let [guard (if (:has_guard arm) " |: <guard>" "")
+        params (str/join ", " (map :name (:params arm)))
+        param-tail (if (seq params) (str "(" params ")") "")
+        head (if (:msg arm)
+               (format "%s%s: %s -> %s"
+                       (:msg arm) param-tail (:from arm) (:to arm))
+               (format "%s -> %s" (:from arm) (:to arm)))]
+    (format "  %s%s (line %d)" head guard (:line arm))))
+
+(defn- format-class-doc [cls]
+  (let [fields (:fields cls)
+        phases (:phases cls)
+        trans  (:transitions cls)
+        obs    (:observations cls)]
+    (str/join
+      "\n"
+      (cond-> []
+        :always   (conj (str "class " (:name cls)))
+        :always   (conj (str "  phases: " (str/join " -> " phases)
+                             " (initial: " (:initial_phase cls) ")"))
+        (seq fields)
+        (conj (str "  fields:\n"
+                   (str/join "\n"
+                             (map #(str "    " (:name %) ": " (:type %))
+                                  fields))))
+        (seq obs)
+        (conj (str "  observations:\n"
+                   (str/join "\n"
+                             (map #(str "    " (:name %))
+                                  obs))))
+        (seq trans)
+        (conj (str "  transitions:\n"
+                   (str/join "\n" (map format-arm trans))))))))
+
+(defn- doc-lookup [shape target]
+  (if-not shape
+    "error: shape sidecar not found next to binary (did the binary get built by this cxc?)"
+    (let [[cls-name sel] (str/split target #"\." 2)
+          cls (some #(when (= (:name %) cls-name) %) (:atoms shape))]
+      (cond
+        (nil? cls)
+        (str "error: no class named " cls-name
+             " (known: " (str/join ", " (map :name (:atoms shape))) ")")
+
+        (nil? sel)
+        (format-class-doc cls)
+
+        :else
+        (let [hit (filter #(= (:msg %) sel) (:transitions cls))]
+          (if (empty? hit)
+            (str "error: no arm named " sel " on " cls-name)
+            (str/join "\n"
+                      (cons (str cls-name "." sel ":")
+                            (map format-arm hit)))))))))
+
+(defn- help-text []
+  (str/join
+    "\n"
+    ["server ops:"
+     "  ping                              ; liveness check"
+     "  atoms                             ; list live atoms"
+     "  read <atom-id> <name>             ; read field / observation"
+     "  send <atom-id> <sel>              ; async send, no args"
+     "  send-typed <atom-id> <sel> <json> ; typed send, args as JSON array"
+     "  restart <atom-id> <arm-tag>       ; validated restart via rrm table"
+     "  restarts <atom-id>                ; list restart arms for atom"
+     "  inspect <atom-id>                 ; phase + all field values"
+     "  chaos <rate>                      ; drop fraction of async sends"
+     "  swap  <cls> <sel> <lib> <sym>     ; hot-swap one method IMP"
+     "  reflection <q> [cls]              ; names queries"
+     ""
+     "client ops:"
+     "  doc <Class>                       ; class layout from shape sidecar"
+     "  doc <Class>.<selector>            ; one arm's guard + source line"
+     "  help                              ; this message"
+     "  quit                              ; exit"]))
+
+(defn- handle-client-op [op args sock-path]
+  (case op
+    ("help" "?")          (help-text)
+    ("quit" "exit" "q")   ::quit
+    "doc"                 (if-let [target (first args)]
+                            (doc-lookup (find-shape sock-path) target)
+                            "usage: doc <Class> OR doc <Class>.<selector>")
+    nil))
+
+(defn- client-side? [op]
+  (contains? #{"help" "?" "quit" "exit" "q" "doc"} op))
+
+(defn- dispatch-line [sock-path op args]
+  (if (client-side? op)
+    (handle-client-op op args sock-path)
+    (send-op sock-path op args)))
+
 (defn- die! [msg]
   (binding [*out* *err*] (println msg))
   (System/exit 1))
@@ -123,16 +251,20 @@
     (when-not (fs/exists? sock-path)
       (die! (str "socket missing: " sock-path)))
     (if op
-      (println (send-op sock-path op args))
+      (let [r (dispatch-line sock-path op args)]
+        (when-not (= r ::quit) (println r)))
       (do
-        (println (str "cxc-repl connected: " sock-path "  (ctrl-d to exit)"))
+        (println (str "cxc-repl connected: " sock-path "  (help / quit / ctrl-d)"))
         (loop []
           (print "cxc> ") (flush)
           (when-let [line (read-line)]
             (when (seq (str/trim line))
               (let [[o & as] (str/split (str/trim line) #"\s+")]
                 (try
-                  (println (send-op sock-path o as))
+                  (let [r (dispatch-line sock-path o as)]
+                    (cond
+                      (= r ::quit) (System/exit 0)
+                      (some? r)    (println r)))
                   (catch Exception e
                     (binding [*out* *err*]
                       (println (str "error: " (.getMessage e))))))))
