@@ -34,22 +34,26 @@ final class FrameCollector {
 
 ```elixir
 def FrameCollector:
-    buffer_len: Int! = 0
-    frame_count: Int! = 0
+    total :- frame_count
+
     |: frame_count >= 0
+
+    -> init
+        buffer_len  : Int! => 0
+        frame_count : Int! => 0
+    init -> idle
 
     idle <: add_frame(payload_len: Int) -> idle
         |: payload_len > 0
         buffer_len => buffer_len + payload_len
         frame_count => frame_count + 1
 
-    total :- frame_count
-
 def main:
     use console: Console
-    c: FrameCollector! = FrameCollector()
 
-    -> running
+    -> init
+        c : FrameCollector! => FrameCollector()
+    init -> running
         |> c.add_frame(payload_len: 4)
         console.write(c.total.to_string())
 ```
@@ -159,12 +163,12 @@ let name = user?.profile?.displayName ?? "Anonymous"
 
 ```elixir
 def Counter:
-    raw_n: Int = 5
+    raw_n : Int :- 5
 
     n :- raw_n
 
 def Wrapper:
-    raw_c: Counter = nil
+    raw_c : Counter :- nil
 
     c :- raw_c
 
@@ -233,9 +237,9 @@ def Classifier:
         console.write("other")
 
 def main:
-    c: Classifier! = Classifier()
-
-    -> running
+    -> init
+        c : Classifier! => Classifier()
+    init -> running
         |> c.classify(is_newline: true)
         |> c.classify(is_newline: false)
 ```
@@ -258,18 +262,21 @@ func writeUInt16(inout buffer: [UInt8], value: UInt16) {
 
 ```elixir
 def Buffer:
-    bytes: List of Int = []
+    count :- bytes.count
+
+    -> init
+        bytes : List of Int => []
+    init -> idle
 
     idle <: append_pair(hi: Int, lo: Int) -> idle
         bytes => bytes.append(hi).append(lo)
 
-    count :- bytes.count
-
 def main:
     use console: Console
-    b: Buffer! = Buffer()
 
-    -> running
+    -> init
+        b : Buffer! => Buffer()
+    init -> running
         |> b.append_pair(hi: 190, lo: 239)
         console.write(b.count.to_string())
 ```
@@ -411,7 +418,7 @@ data.append(0x48)
 
 ```elixir
 def Blob:
-    raw: String = "hi"
+    raw : String :- "hi"
 
     size :- raw.length()
 
@@ -440,8 +447,8 @@ let data = try JSONEncoder().encode(Point(x: 1, y: 2))
 
 ```elixir
 def Point:
-    x: Int = 0
-    y: Int = 0
+    x : Int :- 0
+    y : Int :- 0
 
 def main:
     use console: Console
@@ -507,9 +514,10 @@ def Step:
 
 def main:
     use console: Console
-    r: Step = Step()
 
-    -> running
+    -> init
+        r : Step => Step()
+    init -> running
         |> r.pulse()
         or MyError(msg: let m):
             console.write(m.to_string())
@@ -533,8 +541,8 @@ fn locate(p: &str, t: &str) -> (usize, usize) { (0, 0) }
 
 ```elixir
 def Slice:
-    position: Int = 0
-    length: Int = 0
+    position : Int :- 0
+    length   : Int :- 0
 
 def main:
     use console: Console
@@ -558,8 +566,8 @@ let (a, b) = compute_pair();
 
 ```elixir
 def PairVal:
-    first: Int = 0
-    second: Int = 0
+    first  : Int :- 0
+    second : Int :- 0
 
 def main:
     use console: Console
@@ -594,9 +602,10 @@ def Fetcher:
 
 def main:
     use console: Console
-    f: Fetcher = Fetcher()
 
-    -> running
+    -> init
+        f : Fetcher => Fetcher()
+    init -> running
         |> f.fetch()
         or HttpFail(msg: let m):
             console.write(m.to_string())
@@ -679,8 +688,8 @@ a, b = compute_pair()
 
 ```elixir
 def PairVal:
-    first: Int = 0
-    second: Int = 0
+    first  : Int :- 0
+    second : Int :- 0
 
 def main:
     use console: Console
@@ -734,9 +743,10 @@ for x in items:
 ```elixir
 def main:
     use console: Console
-    xs: List of Int = [7, 11, 13]
 
-    -> running
+    -> init
+        xs : List of Int => [7, 11, 13]
+    init -> running
         xs.for_each(e => console.write(e.to_string()))
 ```
 
@@ -781,9 +791,10 @@ large = [f(x) for x in items if pred(x)]
 ```elixir
 def main:
     use console: Console
-    xs: List of Int = [1, 2, 3, 4, 5]
 
-    -> running
+    -> init
+        xs : List of Int => [1, 2, 3, 4, 5]
+    init -> running
         let evens: List of Int = xs.filter(x => x % 2 == 0)
         console.write(evens.count.to_string())
 ```
@@ -902,18 +913,21 @@ interface Parser {
 
 ```elixir
 def Sink:
-    total: Int! = 0
+    seen :- total
+
+    -> init
+        total : Int! => 0
+    init -> idle
 
     idle <: absorb(amount: Int) -> idle
         total => total + amount
 
-    seen :- total
-
 def main:
     use console: Console
-    s: Sink! = Sink()
 
-    -> running
+    -> init
+        s : Sink! => Sink()
+    init -> running
         |> s.absorb(amount: 3)
         console.write(s.seen.to_string())
 ```
@@ -934,14 +948,15 @@ class MyController extends BaseController { }
 
 ```elixir
 def Helper:
-    base: Int! = 10
+    base : Int! :- 10
 
     value :- base
 
 def Owner:
-    helper: Helper! = Helper()
-
     total :- helper.value + 1
+
+    -> init
+        helper : Helper! => Helper()
 
 def main:
     use console: Console
@@ -967,10 +982,11 @@ Map<String, Integer> scores = new HashMap<>();
 ```elixir
 def main:
     use console: Console
-    names: List of String = []
     scores: Map of (String, Int)
 
-    -> running
+    -> init
+        names : List of String => []
+    init -> running
         let n2: List of String = names.append("a")
         console.write(n2.count.to_string())
         console.write(scores.count.to_string())
@@ -993,10 +1009,10 @@ String name = user != null && user.profile != null
 
 ```elixir
 def Inner:
-    n: Int = 5
+    n : Int :- 5
 
 def Outer:
-    inner: Inner = nil
+    inner : Inner :- nil
 
     val :- inner.n
 
@@ -1026,20 +1042,23 @@ int increment() { return count + 1; }
 
 ```elixir
 def Counter:
-    n: Int! = 0
+    value :- n
 
     |: n >= 0
+
+    -> init
+        n : Int! => 0
+    init -> idle
 
     idle <: increment -> idle
         n => n + 1
 
-    value :- n
-
 def main:
     use console: Console
-    c: Counter! = Counter()
 
-    -> running
+    -> init
+        c : Counter! => Counter()
+    init -> running
         |> c.increment()
         console.write(c.value.to_string())
 ```
@@ -1065,9 +1084,10 @@ data |> filter_valid() |> normalize()
 ```elixir
 def main:
     use console: Console
-    xs: List of Int = [1, 2, 3, 4]
 
-    -> running
+    -> init
+        xs : List of Int => [1, 2, 3, 4]
+    init -> running
         let evens: List of Int = xs.filter(x => x % 2 == 0)
         console.write(evens.count.to_string())
 ```
@@ -1100,9 +1120,10 @@ def Job:
 
 def main:
     use console: Console
-    j: Job = Job()
 
-    -> running
+    -> init
+        j : Job => Job()
+    init -> running
         |> j.run()
         or Fail(msg: let m):
             console.write(m.to_string())
@@ -1158,8 +1179,8 @@ data Point = Point { x :: Int, y :: Int }
 
 ```elixir
 def Point:
-    x: Int = 0
-    y: Int = 0
+    x : Int :- 0
+    y : Int :- 0
 
 def main:
     use console: Console
@@ -1195,9 +1216,9 @@ def Describer:
         console.write("many")
 
 def main:
-    d: Describer! = Describer()
-
-    -> running
+    -> init
+        d : Describer! => Describer()
+    init -> running
         |> d.describe(n: 0)
         |> d.describe(n: 5)
 ```
@@ -1225,9 +1246,10 @@ for x in xs:
 ```elixir
 def main:
     use console: Console
-    xs: List of Int = [3, 1, 2]
 
-    -> running
+    -> init
+        xs : List of Int => [3, 1, 2]
+    init -> running
         let sorted: List of Int = xs.sort_by(x => x)
         sorted.for_each(x => console.write(x.to_string()))
 ```
@@ -1261,9 +1283,10 @@ def Loader:
 
 def main:
     use console: Console
-    l: Loader = Loader()
 
-    -> running
+    -> init
+        l : Loader => Loader()
+    init -> running
         |> l.load()
         or LoadFail(msg: let m):
             console.write(m.to_string())
@@ -1295,18 +1318,21 @@ queue.async { state += 1 }
 
 ```elixir
 def Owner:
-    n: Int! = 0
+    value :- n
+
+    -> init
+        n : Int! => 0
+    init -> idle
 
     idle <: bump -> idle
         n => n + 1
 
-    value :- n
-
 def main:
     use console: Console
-    o: Owner! = Owner()
 
-    -> running
+    -> init
+        o : Owner! => Owner()
+    init -> running
         |> o.bump()
         console.write(o.value.to_string())
 ```
@@ -1328,9 +1354,10 @@ names = [n.upper() for n in raw_names]
 ```elixir
 def main:
     use console: Console
-    xs: List of String = ["a", "b"]
 
-    -> running
+    -> init
+        xs : List of String => ["a", "b"]
+    init -> running
         let upper: List of String = xs.filter(s => s.length() > 0)
         console.write(upper.count.to_string())
 ```
@@ -1352,8 +1379,8 @@ total = pair[0] + pair[1]
 
 ```elixir
 def EntryVal:
-    key: String = ""
-    value: Int = 0
+    key   : String :- ""
+    value : Int :- 0
 
 def main:
     use console: Console
@@ -1415,18 +1442,21 @@ class Registry:
 
 ```elixir
 def Registry:
-    items: List of Int = []
+    count :- items.count
+
+    -> init
+        items : List of Int => []
+    init -> idle
 
     idle <: register(v: Int) -> idle
         items => items.append(v)
 
-    count :- items.count
-
 def main:
     use console: Console
-    r: Registry! = Registry()
 
-    -> running
+    -> init
+        r : Registry! => Registry()
+    init -> running
         |> r.register(v: 5)
         console.write(r.count.to_string())
 ```
@@ -1461,9 +1491,10 @@ def Emitter:
 
 def main:
     use console: Console
-    source: Emitter = Emitter()
 
-    -> running
+    -> init
+        source : Emitter => Emitter()
+    init -> running
 
     running <: source.beep -> end
         console.write((2).to_string())
@@ -1486,10 +1517,11 @@ DispatchQueue.main.asyncAfter(deadline: .now() + 1) { tick() }
 ```elixir
 def main:
     use console: Console
-    clock: Clock = Clock()
-    beats: Int! = 0
 
-    -> running
+    -> init
+        clock : Clock => Clock()
+        beats : Int! => 0
+    init -> running
 
     running <: clock.every(rate_ms: 5)(t: Instant) -> running
         |: beats < 1
@@ -1538,19 +1570,23 @@ func onInput(_ event: Event) { handle(event) }
 ```elixir
 def Handler:
     use console: Console
-    seen: Int! = 0
+
+    count :- seen
+
+    -> init
+        seen : Int! => 0
+    init -> idle
 
     idle <: input(v: Int) -> idle
         seen => seen + 1
         console.write(v.to_string())
 
-    count :- seen
-
 def main:
     use console: Console
-    h: Handler! = Handler()
 
-    -> running
+    -> init
+        h : Handler! => Handler()
+    init -> running
         |> h.input(v: 9)
         console.write(h.count.to_string())
 ```
@@ -1571,18 +1607,21 @@ final class Counter { var count = 0 }
 
 ```elixir
 def Counter:
-    n: Int! = 0
+    value :- n
+
+    -> init
+        n : Int! => 0
+    init -> idle
 
     idle <: bump -> idle
         n => n + 1
 
-    value :- n
-
 def main:
     use console: Console
-    c: Counter! = Counter()
 
-    -> running
+    -> init
+        c : Counter! => Counter()
+    init -> running
         |> c.bump()
         console.write(c.value.to_string())
 ```
@@ -1605,10 +1644,11 @@ Map<String, User> users;
 ```elixir
 def main:
     use console: Console
-    xs: List of Int = [1, 2]
-    names: List of String = ["a"]
 
-    -> running
+    -> init
+        xs    : List of Int => [1, 2]
+        names : List of String => ["a"]
+    init -> running
         console.write(xs.count.to_string())
         console.write(names.count.to_string())
 ```
@@ -1665,14 +1705,16 @@ child = Child(clock=game_clock, fs=sandboxed_fs)
 
 ```elixir
 def Child(clock_ticks: Int!):
-    limit: Int! = clock_ticks
-
     cap :- limit
 
-def Parent:
-    child: Child! = Child(clock_ticks: 16)
+    -> init
+        limit : Int! => clock_ticks
 
+def Parent:
     ticks :- child.cap
+
+    -> init
+        child : Child! => Child(clock_ticks: 16)
 
 def main:
     use console: Console
@@ -1727,17 +1769,20 @@ try (var f = open(path)) { use(f); }
 
 ```elixir
 def Session:
-    cleaned: Int! = 0
+    was_cleaned :- cleaned
+
+    -> init
+        cleaned : Int! => 0
+    init -> idle
 
     idle <: finish -> end
 
-    was_cleaned :- cleaned
-
 def main:
     use console: Console
-    s: Session! = Session()
 
-    -> running
+    -> init
+        s : Session! => Session()
+    init -> running
         |> s.finish()
         console.write((1).to_string())
 ```
@@ -1758,10 +1803,10 @@ int abs(int value);
 
 ```elixir
 def plugin:
-    name:    String!       = "hello-plugin-ffi"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                          max: SemVer(2, 0, 0))
+    name    : String!       :- "hello-plugin-ffi"
+    version : SemVer!       :- SemVer(0, 1, 0)
+    compat  : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                            max: SemVer(2, 0, 0))
 
     foreign "libc":
         symbol "abs"  -> (Int) -> Int
@@ -1793,9 +1838,9 @@ console.write(value.to_string())
 
 ```elixir
 def Task:
-    result: Int! = 0
-
-    -> running
+    -> init
+        result : Int! => 0
+    init -> running
         self :> compute
 
     running <: compute -> running
@@ -1804,9 +1849,10 @@ def Task:
 
 def main:
     use console: Console
-    task: Task = Task()
 
-    -> waiting
+    -> init
+        task : Task => Task()
+    init -> waiting
 
     waiting <: task.completed(r: Int) -> end
         console.write(r.to_string())
@@ -1828,9 +1874,9 @@ task.cancel()
 
 ```elixir
 def Work:
-    steps: Int! = 0
-
-    -> running
+    -> init
+        steps : Int! => 0
+    init -> running
         self :> step
 
     running <: step -> running
@@ -1843,9 +1889,10 @@ def Work:
 
 def main:
     use console: Console
-    w: Work = Work()
 
-    -> running
+    -> init
+        w : Work => Work()
+    init -> running
         console.write((1).to_string())
 ```
 
@@ -1892,9 +1939,10 @@ def Job:
 
 def main:
     use console: Console
-    job: Job = Job()
 
-    -> waiting
+    -> init
+        job : Job => Job()
+    init -> waiting
 
     waiting <: job.completed(r: Int) -> end
         console.write(r.to_string())
@@ -1938,15 +1986,17 @@ async with trio.open_nursery() as nursery:
 
 ```elixir
 def Worker(id: Int!):
-    ident: Int! = id
-
     tag :- ident
 
-def Boss:
-    a: Worker! = Worker(id: 1)
-    b: Worker! = Worker(id: 2)
+    -> init
+        ident : Int! => id
 
+def Boss:
     total :- a.tag + b.tag
+
+    -> init
+        a : Worker! => Worker(id: 1)
+        b : Worker! => Worker(id: 2)
 
 def main:
     use console: Console
@@ -1970,18 +2020,21 @@ public void takeDamage(int amount) { }
 
 ```elixir
 def Unit:
-    hp: Int! = 100
+    health :- hp
+
+    -> init
+        hp : Int! => 100
+    init -> idle
 
     idle <: take_damage(amount: Int) -> idle
         hp => hp - amount
 
-    health :- hp
-
 def main:
     use console: Console
-    u: Unit! = Unit()
 
-    -> running
+    -> init
+        u : Unit! => Unit()
+    init -> running
         |> u.take_damage(amount: 5)
         console.write(u.health.to_string())
 ```
@@ -2003,24 +2056,29 @@ game.wire(keyboard.pressed, player.on_pressed)
 
 ```elixir
 def Paddle:
-    moves: Int! = 0
+    count :- moves
+
+    -> init
+        moves : Int! => 0
+    init -> idle
 
     idle <: tick -> idle
         moves => moves + 1
-
-    count :- moves
 def Game:
     use console: Console
-    paddle: Paddle! = Paddle()
+
+    -> init
+        paddle : Paddle! => Paddle()
+    init -> idle
 
     idle <: step -> idle
         |> paddle.tick()
         console.write(paddle.count.to_string())
 
 def main:
-    g: Game! = Game()
-
-    -> running
+    -> init
+        g : Game! => Game()
+    init -> running
         |> g.step()
 ```
 
@@ -2040,18 +2098,21 @@ hp = file.active.hp
 
 ```elixir
 def Unit:
-    hp: Int! = 10
+    health :- hp
+
+    -> init
+        hp : Int! => 10
+    init -> idle
 
     idle <: hit(amount: Int) -> idle
         hp => hp - amount
 
-    health :- hp
-
 def main:
     use console: Console
-    u: Unit! = Unit()
 
-    -> running
+    -> init
+        u : Unit! => Unit()
+    init -> running
         |> u.hit(amount: 3)
         console.write(u.health.to_string())
 ```
@@ -2072,18 +2133,21 @@ class PosixFs implements Filesystem { }
 
 ```elixir
 def Store:
-    n: Int! = 0
+    value :- n
+
+    -> init
+        n : Int! => 0
+    init -> idle
 
     idle <: put(v: Int) -> idle
         n => v
 
-    value :- n
-
 def main:
     use console: Console
-    s: Store! = Store()
 
-    -> running
+    -> init
+        s : Store! => Store()
+    init -> running
         |> s.put(v: 4)
         console.write(s.value.to_string())
 ```
@@ -2106,10 +2170,10 @@ class Paddle:
 
 ```elixir
 def Paddle:
-    y: Int! = 0
-    velocity: Int! = 0
-
-    -> idle
+    -> init
+        y        : Int! => 0
+        velocity : Int! => 0
+    init -> idle
         velocity => 0
     idle <: press_up -> up
     up <: release_up -> idle
@@ -2118,9 +2182,10 @@ def Paddle:
 
 def main:
     use console: Console
-    p: Paddle! = Paddle()
 
-    -> running
+    -> init
+        p : Paddle! => Paddle()
+    init -> running
         |> p.press_up()
         console.write((1).to_string())
 ```
@@ -2142,21 +2207,24 @@ player.last_cast_at = now()
 
 ```elixir
 def Player:
-    mana: Int! = 50
-    casts: Int! = 0
+    left :- mana
+
+    -> init
+        mana  : Int! => 50
+        casts : Int! => 0
+    init -> idle
 
     idle <: cast(cost: Int) -> idle
         |: mana >= cost
         mana => mana - cost
         casts => casts + 1
 
-    left :- mana
-
 def main:
     use console: Console
-    p: Player! = Player()
 
-    -> running
+    -> init
+        p : Player! => Player()
+    init -> running
         |> p.cast(cost: 10)
         console.write(p.left.to_string())
 ```
@@ -2199,24 +2267,29 @@ if action.is_idle:
 
 ```elixir
 def Machine:
-    busy: Int! = 0
+    is_busy :- busy
+
+    -> init
+        busy : Int! => 0
+    init -> idle
 
     idle <: start -> idle
         busy => 1
-
-    is_busy :- busy
 def Parent:
     use console: Console
-    machine: Machine! = Machine()
+
+    -> init
+        machine : Machine! => Machine()
+    init -> idle
 
     idle <: go -> idle
         |> machine.start()
         console.write(machine.is_busy.to_string())
 
 def main:
-    p: Parent! = Parent()
-
-    -> running
+    -> init
+        p : Parent! => Parent()
+    init -> running
         |> p.go()
 ```
 
@@ -2239,21 +2312,22 @@ class Player {
 
 ```elixir
 def Player:
-    hp: Int! = 0
+    health :- hp
 
-    -> alive
+    -> init
+        hp : Int! => 0
+    init -> alive
         hp => 100
 
     alive <: heal(amount: Int) -> alive
         hp => hp + amount
 
-    health :- hp
-
 def main:
     use console: Console
-    p: Player! = Player()
 
-    -> running
+    -> init
+        p : Player! => Player()
+    init -> running
         |> p.heal(amount: 5)
         console.write(p.health.to_string())
 ```
@@ -2275,18 +2349,21 @@ channel.send_nowait(msg)
 
 ```elixir
 def Sink:
-    seen: Int! = 0
+    total :- seen
+
+    -> init
+        seen : Int! => 0
+    init -> idle
 
     idle <: put(v: Int) -> idle
         seen => seen + v
 
-    total :- seen
-
 def main:
     use console: Console
-    s: Sink! = Sink()
 
-    -> running
+    -> init
+        s : Sink! => Sink()
+    init -> running
         |> s.put(v: 2)
         s :> put(v: 3)
         console.write(s.total.to_string())
@@ -2308,8 +2385,8 @@ assert state in ("alive", "dead")
 
 ```elixir
 def Gauge:
-    raw_value: Int = 50
-    max: Int = 100
+    raw_value : Int :- 50
+    max       : Int :- 100
 
     value :- raw_value
 
