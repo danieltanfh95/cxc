@@ -1225,8 +1225,14 @@
    between `:` and the type (spec §6.14). `weak` implies nil-
    observability so an accompanying `?` suffix is a grammar error;
    both modifiers are structurally rejected on known-primitive
-   value types at parse time (records/enums caught at lower-time)."
-  [tokens pos]
+   value types at parse time (records/enums caught at lower-time).
+
+   hickey-cycle-314 Phase C (2026-11-30) — field-body `=` defaults
+   retire.  `in-ctor-param?` (passed `true` by `parse-param`) opts
+   the caller out of the retirement, since `def X(arg: T = v):`
+   ctor-param defaults stay legal."
+  ([tokens pos] (parse-field tokens pos false))
+  ([tokens pos in-ctor-param?]
   (let [[fname p]     (expect tokens pos :ident)
         [_ p]         (expect tokens p :punct ":")
         [modifier p]  (cond
@@ -1326,22 +1332,42 @@
         [dflt p]      (if bound-default
                         [bound-default p-after]
                         (if (at? tokens p :glyph "=")
-                          (let [[e p2] (parse-expr tokens (inc p))]
-                            [e p2])
+                          (if in-ctor-param?
+                            (let [[e p2] (parse-expr tokens (inc p))]
+                              [e p2])
+                            (fail! tokens p
+                                   (str "`" fname ": " (or (:name ty)
+                                                           (:name (:inner ty))
+                                                           "T")
+                                        " = <value>` field-body "
+                                        "default retires at hickey-cycle-314 "
+                                        "Phase C (2026-11-30). Use `" fname
+                                        " : " (or (:name ty)
+                                                  (:name (:inner ty))
+                                                  "T")
+                                        " :- <value>` for records and "
+                                        "plugin-manifest bodies; move atom "
+                                        "fields into an `-> init` phase as "
+                                        "`" fname " : <T> => <value>` plus a "
+                                        "`init -> <first phase>` chain. See "
+                                        "docs/decisions/hickey-cycle-314-no-equals-no-let-plan.md.")))
                           [nil p]))
         base-field    (cond-> {:node :field :name fname :type ty :default dflt}
                         bound-default (assoc :bound-by-colon-dash true))]
     [(cond-> base-field
-       modifier (assoc :modifier modifier)) p]))
+       modifier (assoc :modifier modifier)) p])))
 
 (defn- parse-param
-  "For function params & atom constructor params: name: Type [= default]."
+  "For function params & atom constructor params: name: Type [= default].
+
+   hickey-cycle-314 Phase C — ctor-param `=` defaults stay legal; pass
+   `in-ctor-param? = true` through so parse-field admits the glyph."
   [tokens pos]
   (cond
     (at? tokens pos :kw "self")
     [{:node :param :name "self" :type nil :default nil} (inc pos)]
 
-    :else (parse-field tokens pos)))
+    :else (parse-field tokens pos true)))
 
 ;; ---------------------------------------------------------------------------
 ;; Track A/1 (2026-08-26) — receive-payload params accept a bareword form.
