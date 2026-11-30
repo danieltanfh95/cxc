@@ -209,6 +209,7 @@
      "  restart <atom-id> <arm-tag>       ; validated restart via rrm table"
      "  restarts <atom-id>                ; list restart arms for atom"
      "  inspect <atom-id>                 ; phase + all field values"
+     "  last_error <atom-id>              ; snapshot of F48-caught exception"
      "  chaos <rate>                      ; drop fraction of async sends"
      "  swap  <cls> <sel> <lib> <sym>     ; hot-swap one method IMP"
      "  reflection <q> [cls]              ; names queries"
@@ -216,6 +217,7 @@
      "client ops:"
      "  doc <Class>                       ; class layout from shape sidecar"
      "  doc <Class>.<selector>            ; one arm's guard + source line"
+     "  *e <atom-id>                      ; alias for last_error"
      "  help                              ; this message"
      "  quit                              ; exit"]))
 
@@ -231,10 +233,19 @@
 (defn- client-side? [op]
   (contains? #{"help" "?" "quit" "exit" "q" "doc"} op))
 
+(defn- normalize-op
+  "Rewrite a few client-facing aliases to canonical server op names."
+  [op]
+  (case op
+    "*e"         "last_error"
+    "last-error" "last_error"
+    op))
+
 (defn- dispatch-line [sock-path op args]
-  (if (client-side? op)
-    (handle-client-op op args sock-path)
-    (send-op sock-path op args)))
+  (let [op (normalize-op op)]
+    (if (client-side? op)
+      (handle-client-op op args sock-path)
+      (send-op sock-path op args))))
 
 (defn- die! [msg]
   (binding [*out* *err*] (println msg))

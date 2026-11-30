@@ -6,6 +6,8 @@ send-typed
 restart
 restarts
 inspect
+last_error
+last-error
 chaos
 swap
 swap_batch

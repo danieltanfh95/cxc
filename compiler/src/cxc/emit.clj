@@ -1442,6 +1442,11 @@
            "    NSLog(@\"[cxc atom fail] %@[%p] caught %@ during -%@ (phase=%@)\", "
            "NSStringFromClass([self class]), self, e.name, "
            "NSStringFromSelector(_cmd), _phase);\n"
+           ;; REPL #3 (2026-11-30) — stash the exception on the atom
+           ;; BEFORE companion-dispatch + transitionToEnd + re-throw, so
+           ;; `last_error <atom>` surfaces it even if the atom ends.
+           (when-not *no-repl?*
+             "    _cxc_atom_record_error(self, e, sel_getName(_cmd), _phase);\n")
            "    {\n"
            (indent-lines 8 (extract-and-synth-uncaught-reason-c "e")) "\n"
            companion-dispatch
@@ -3424,6 +3429,12 @@
              "#include <objc/runtime.h>\n"
              "static NSMapTable *_cxc_atoms_live = nil;\n"
              "static NSMapTable *_cxc_atoms_full_name = nil;\n"
+             ;; REPL #3 (2026-11-30) — error-capture side table. Keyed on
+             ;; the atom pointer, value is a snapshot NSDictionary carrying
+             ;; the last NSException observed in the atom's F48 catch,
+             ;; before the catch re-throws. Weak key so a dealloc'd atom
+             ;; doesn't pin the error dictionary.
+             "static NSMapTable *_cxc_atoms_last_error = nil;\n"
              "static NSLock *_cxc_atoms_lock = nil;\n"
              "static dispatch_once_t _cxc_atoms_once;\n"
              "static NSString *_cxc_repl_sock_path = nil;\n"
@@ -3439,8 +3450,27 @@
              "        _cxc_atoms_full_name =\n"
              "          [NSMapTable mapTableWithKeyOptions:NSMapTableWeakMemory\n"
              "                                valueOptions:NSMapTableStrongMemory];\n"
+             "        _cxc_atoms_last_error =\n"
+             "          [NSMapTable mapTableWithKeyOptions:NSMapTableWeakMemory\n"
+             "                                valueOptions:NSMapTableStrongMemory];\n"
              "        _cxc_atoms_lock = [NSLock new];\n"
              "    });\n"
+             "}\n"
+             "void _cxc_atom_record_error(id self, NSException *e,\n"
+             "                            const char *sel_name,\n"
+             "                            NSString *phase) {\n"
+             "    if (self == nil || e == nil) return;\n"
+             "    _cxc_atoms_init();\n"
+             "    NSDictionary *snap = @{\n"
+             "        @\"name\":      e.name    ?: @\"\",\n"
+             "        @\"reason\":    e.reason  ?: @\"\",\n"
+             "        @\"selector\":  sel_name ? [NSString stringWithUTF8String:sel_name] : @\"\",\n"
+             "        @\"phase\":     phase     ?: @\"\",\n"
+             "        @\"ts\":        @([[NSDate date] timeIntervalSince1970])\n"
+             "    };\n"
+             "    [_cxc_atoms_lock lock];\n"
+             "    [_cxc_atoms_last_error setObject:snap forKey:self];\n"
+             "    [_cxc_atoms_lock unlock];\n"
              "}\n"
              "static void _cxc_atom_register(id self, const char *short_cls, const char *full_cls) {\n"
              "    _cxc_atoms_init();\n"
@@ -3927,6 +3957,37 @@
              "    }\n"
              "    return _cxc_repl_op_send_typed(forward);\n"
              "}\n"
+             ;; REPL #3 (2026-11-30) — surface the last exception caught
+             ;; by F48's end-catch-wrap on an atom. Scans
+             ;; `_cxc_atoms_last_error` by hex-id directly (not through
+             ;; `_cxc_repl_lookup_atom`) so a dead-but-held atom still
+             ;; surfaces its error — F48's teardown calls
+             ;; `_cxc_atom_unregister` before the record check, pulling
+             ;; the atom out of `_cxc_atoms_live`. The parent's strong
+             ;; ref keeps it alive in `_cxc_atoms_last_error`.
+             "static NSString *_cxc_repl_op_last_error(NSArray<NSString *> *parts) {\n"
+             "    if (parts.count < 1) return @\"error:usage:last_error <atom-id>\";\n"
+             "    if (_cxc_atoms_last_error == nil) return @\"null\";\n"
+             "    const char *target = [parts[0] UTF8String];\n"
+             "    NSDictionary *snap = nil;\n"
+             "    [_cxc_atoms_lock lock];\n"
+             "    for (id atom in [[_cxc_atoms_last_error keyEnumerator] allObjects]) {\n"
+             "        char buf[32];\n"
+             "        snprintf(buf, sizeof(buf), \"%p\", (__bridge void *)atom);\n"
+             "        if (strcmp(buf, target) == 0) {\n"
+             "            snap = [_cxc_atoms_last_error objectForKey:atom];\n"
+             "            break;\n"
+             "        }\n"
+             "    }\n"
+             "    [_cxc_atoms_lock unlock];\n"
+             "    if (snap == nil) return @\"null\";\n"
+             "    NSError *err = nil;\n"
+             "    NSData *data = [NSJSONSerialization dataWithJSONObject:snap\n"
+             "                                                   options:0\n"
+             "                                                     error:&err];\n"
+             "    if (data == nil) return @\"error:json\";\n"
+             "    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];\n"
+             "}\n"
              "static NSString *_cxc_repl_handle(NSString *line) {\n"
              "    NSString *trimmed = [line stringByTrimmingCharactersInSet:\n"
              "        [NSCharacterSet whitespaceAndNewlineCharacterSet]];\n"
@@ -3947,6 +4008,7 @@
              "    if ([op isEqualToString:@\"swap_batch\"]) return _cxc_repl_op_swap_batch(args);\n"
              "    if ([op isEqualToString:@\"inspect\"]) return _cxc_repl_op_inspect(args);\n"
              "    if ([op isEqualToString:@\"restarts\"]) return _cxc_repl_op_restarts(args);\n"
+             "    if ([op isEqualToString:@\"last_error\"]) return _cxc_repl_op_last_error(args);\n"
              "    return [NSString stringWithFormat:@\"error:unknown-op:%@\", op];\n"
              "}\n"
              "static void _cxc_repl_cleanup(void) {\n"
