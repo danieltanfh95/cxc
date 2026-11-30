@@ -169,7 +169,7 @@
     (is (= "x" (-> call :args first :name)))))
 
 (deftest field-with-default
-  (let [n  (first-node "def R:\n    n: Int = 42\n")
+  (let [n  (first-node "def R:\n    n: Int :- 42\n")
         f  (-> n :sections first :fields first)]
     (is (= "n" (:name f)))
     (is (= "Int" (get-in f [:type :name])))
@@ -181,7 +181,7 @@
     use cap: Capability
     use other_cap: OtherCapability
 
-    x: Int = 0
+    x: Int :- 0
 
     |: x >= 0
 
@@ -193,7 +193,11 @@
       (is (= "A" (:name n)))
       (let [kinds (mapv :node (:body n))
             caps  (:caps (first (:body n)))]
-        (is (= [:use-section :data-section :proposition :observable :transition] kinds))
+        ;; hickey-cycle-314 Phase C — `x: Int :- 0` on an atom body
+        ;; produces an `:observable` (the ratified type-first observation
+        ;; shape) rather than a `:field` with a staged default. The extra
+        ;; observable appears alongside the explicit `obs :- x` line.
+        (is (= [:use-section :data-section :observable :proposition :observable :transition] kinds))
         (is (= ["cap" "other_cap"] (mapv :name caps)))
         (is (= ["Capability" "OtherCapability"]
                (mapv #(get-in % [:type :name]) caps))))))
@@ -241,7 +245,7 @@
 (deftest f5-unit-suffix-retired
   (testing "F5: numeric literals with unit suffix (`200ms`, `2.5s`) lex-error per spec §2.7.1"
     (let [ex (try
-               (first-node "def A:\n    d: Duration = 200ms\n")
+               (first-node "def A:\n    d: Duration :- 200ms\n")
                nil
                (catch clojure.lang.ExceptionInfo e e))]
       (is ex "expected lex-error")
@@ -250,7 +254,7 @@
       (is (re-find #"unit suffixes are not part of v1" (.getMessage ex)))
       (is (re-find #"Duration\(millis: 200\)" (.getMessage ex))))
     (let [ex (try
-               (first-node "def A:\n    f: Float = 2.5s\n")
+               (first-node "def A:\n    f: Float :- 2.5s\n")
                nil
                (catch clojure.lang.ExceptionInfo e e))]
       (is ex "expected lex-error for float form")
@@ -390,7 +394,7 @@
     (is (thrown?
          clojure.lang.ExceptionInfo
          (p/parse (str "def Counter:\n"
-                       "    n: Int = 0\n\n"
+                       "    n: Int :- 0\n\n"
                        "    metadata:\n"
                        "        kind: class\n\n"
                        "    -> running\n"))))))
@@ -408,7 +412,7 @@
   (testing "F27 semantic once-only: `a <= b <= c` becomes a `:chained-cmp` node carrying flat operands + ops vectors. Emit renders it as a GNU statement-expression that binds each interior operand once (via `__typeof__`) so an effectful middle like a call fires exactly once at runtime."
     ;; Middle is an ident — desugars to :chained-cmp with 3 operands.
     (let [tree (p/parse "def main:
-    val: Int = 5
+    val: Int :- 5
 
     -> running
 
@@ -434,7 +438,7 @@
     mid() :- self.x
 
 def main:
-    v: V = V(x: 5)
+    v: V :- V(x: 5)
 
     -> running
 
@@ -445,8 +449,8 @@ def main:
     ;; 4-operand chain: -10 <= a <= b <= 10 → :chained-cmp with
     ;; 4 operands + 3 ops (fold-into on the postwalk pass).
     (let [tree (p/parse "def main:
-    a: Int = 0
-    b: Int = 5
+    a: Int :- 0
+    b: Int :- 5
 
     -> running
 
@@ -470,7 +474,7 @@ def main:
     (is (thrown?
          clojure.lang.ExceptionInfo
          (p/parse "def main:
-    n: Int = 0
+    n: Int :- 0
 
     -> running
 
@@ -480,7 +484,7 @@ def main:
     (is (thrown?
          clojure.lang.ExceptionInfo
          (p/parse "def main:
-    n: Int = 0
+    n: Int :- 0
 
     -> running
 
@@ -503,7 +507,7 @@ def main:
 ")))
   (testing "propositions and `then:` clauses may each repeat"
     (let [n (first-node "def main:
-    n: Int = 0
+    n: Int :- 0
 
     -> running
 
@@ -536,7 +540,7 @@ def main:
 (deftest f37-l6b-class-function-parses-to-class-function-node-inside-def-body
   (testing "F37 L6b — `class function name(params) -> RetType: body` inside a def body parses to `:class-function` (spec §3.4.6 static-fn shape). Params, return type, body preserved. `class` is an :ident (not reserved) followed by `:kw \"function\"` — the parser detects the pair BEFORE the F67 L4 `function` rejection arm so class-functions don't trip that diagnostic."
     (let [ast     (p/parse (str "def Duration:\n"
-                                "    ms: Int = 0\n\n"
+                                "    ms: Int :- 0\n\n"
                                 "    class function seconds(n: Int) -> Duration:\n"
                                 "        return Duration(ms: n * 1000)\n"))
           rec     (first ast)
@@ -553,7 +557,7 @@ def main:
 (deftest f37-l6b-class-function-without-return-type-still-parses
   (testing "F37 L6b — return type is optional at parse time (matches parse-function-decl convention). Enforcement of the spec §3.4.6 required-return-type contract lands at lower-time with F37 L6."
     (let [ast (p/parse (str "def Duration:\n"
-                            "    ms: Int = 0\n\n"
+                            "    ms: Int :- 0\n\n"
                             "    class function noop():\n"
                             "        return 0\n"))
           rec (first ast)
@@ -567,7 +571,7 @@ def main:
   (testing "F37 L6b — the atom-body dispatch arm for `class function` fires BEFORE the F67 L4 `function` rejection arm, so a class-function decl doesn't get a misleading migration diagnostic. Position matters — regression test locks in the order."
     ;; Should NOT throw the F67 L4 diagnostic.
     (is (some? (p/parse (str "def Foo:\n"
-                             "    x: Int = 0\n\n"
+                             "    x: Int :- 0\n\n"
                              "    class function make() -> Foo:\n"
                              "        return Foo(x: 0)\n"))))))
 
@@ -605,7 +609,7 @@ def main:
 
 (deftest f67-l5-top-level-fields-parse-as-synthetic-data-section
   (testing "F67 L5 — fields at atom-body top level fold into a synthetic :data-section so downstream shape stays stable. Two fields in declaration order. F68 note: an atom-shaped body requires an explicit atom marker (transition/use/ctor) so the def-atom AST kind is preserved; the field folding is the assertion here."
-    (let [n (first-node "def A:\n    n: Int = 10\n    m: Float = 1.5\n\n    -> running\n\n    -> end\n")
+    (let [n (first-node "def A:\n    -> init\n        n : Int => 10\n        m : Float => 1.5\n    init -> running\n\n    -> end\n")
           dsec (first (filter #(= :data-section (:node %)) (:body n)))]
       (is (some? dsec) "synthesized :data-section present")
       (is (= 2 (count (:fields dsec))))
@@ -624,12 +628,12 @@ def main:
 
 (deftest f67-l3-handler-decl-sugar-retired-with-migration
   (testing "F67 L3 — the legacy `-> foo(args):` handler-decl sugar is retired at parse time. Users get a diagnostic naming the retired form and pointing at the explicit handler-shape transition `* <: foo(args) -> self then: ...` (spec §1265 semantics preserved)."
-    (let [src "def A:\n    n: Int = 0\n\n    -> running\n\n    -> tick(msg: Int):\n        return n\n"]
+    (let [src "def A:\n    n: Int :- 0\n\n    -> running\n\n    -> tick(msg: Int):\n        return n\n"]
       (is-cxc-error #"F67 L3.*handler-decl sugar is retired" (first-node src)))))
 
 (deftest f67-l3-wildcard-handler-transition-parses
   (testing "F67 L3 — the migration target `* <: name(args) -> self then: ...` parses as a :transition with wildcard source, wildcard target, and typed :params on the receive-msg (distinguishing it from the payload-destructure `msg{payload}` form)."
-    (let [src "def A:\n    n: Int = 0\n\n    -> running\n\n    * <: tick(msg: Int) -> self\n        then: return n\n"
+    (let [src "def A:\n    n: Int :- 0\n\n    -> running\n\n    * <: tick(msg: Int) -> self\n        then: return n\n"
           atom-node (first-node src)
           t (last (filter #(= :transition (:node %)) (:body atom-node)))]
       (is (= :def-atom (:node atom-node)))
@@ -643,7 +647,7 @@ def main:
 
 (deftest f67-l3-wildcard-handler-zero-args-parses
   (testing "F67 L3 — zero-arg handler-shape `* <: tick() -> self` parses with empty :params (still distinguished from a payload-shape receive)."
-    (let [src "def A:\n    n: Int = 0\n\n    -> running\n\n    * <: tick() -> self\n        then: return n\n"
+    (let [src "def A:\n    n: Int :- 0\n\n    -> running\n\n    * <: tick() -> self\n        then: return n\n"
           atom-node (first-node src)
           t (last (filter #(= :transition (:node %)) (:body atom-node)))]
       (is (some? t))
@@ -733,7 +737,7 @@ def main:
 (deftest f68-l1-def-with-transition-stays-def-atom
   (testing "F68 L1 — `def Foo:` with a transition stays `:def-atom` (structural detection classifies as class/atom; not reshaped)."
     (let [n (first-node (str "def Counter:\n"
-                             "    n: Int = 0\n"
+                             "    n: Int :- 0\n"
                              "    self <: bump -> self then: n => n + 1\n"))]
       (is (= :def-atom (:node n))))))
 
@@ -931,16 +935,16 @@ def main:
 (deftest plugin-marker-as-def-plugin-record
   (testing "plugin-abi-shape (2026-08-31) — plugin manifest is expressed as `def plugin:` — a fields-only body at module top level with the reserved name `plugin`. Field defaults are compile-time constants read by the F75 introspection pass. Parses cleanly via body-shape inference (§3.3); the reserved-name discipline + required-field schema are enforced by the F75 pass (landing separately). Supersedes the interim 2026-08-30 `let plugin: Plugin = Plugin(...)` module-let form."
     (let [src (str "def plugin:\n"
-                   "    name:                  String! = \"test-plugin\"\n"
-                   "    version_major:         Int!    = 0\n"
-                   "    version_minor:         Int!    = 1\n"
-                   "    version_patch:         Int!    = 0\n"
-                   "    cxc_compat_min_major:  Int!    = 1\n"
-                   "    cxc_compat_min_minor:  Int!    = 0\n"
-                   "    cxc_compat_min_patch:  Int!    = 0\n"
-                   "    cxc_compat_max_major:  Int!    = 2\n"
-                   "    cxc_compat_max_minor:  Int!    = 0\n"
-                   "    cxc_compat_max_patch:  Int!    = 0\n")
+                   "    name:                  String! :- \"test-plugin\"\n"
+                   "    version_major:         Int!   :- 0\n"
+                   "    version_minor:         Int!   :- 1\n"
+                   "    version_patch:         Int!   :- 0\n"
+                   "    cxc_compat_min_major:  Int!   :- 1\n"
+                   "    cxc_compat_min_minor:  Int!   :- 0\n"
+                   "    cxc_compat_min_patch:  Int!   :- 0\n"
+                   "    cxc_compat_max_major:  Int!   :- 2\n"
+                   "    cxc_compat_max_minor:  Int!   :- 0\n"
+                   "    cxc_compat_max_patch:  Int!   :- 0\n")
           nodes (p/parse src)
           plugin-def (first (filter #(= "plugin" (:name %)) nodes))]
       (is (some? plugin-def)
@@ -1045,7 +1049,7 @@ def main:
 
 (deftest f13-l1-no-modifier-omits-key
   (testing "F13 L1 — a plain field without a modifier has no `:modifier` key on the node — reserves the key for opt-in shape."
-    (let [n (first-node "def X:\n    n: Int = 0\n\n    -> alive\n")
+    (let [n (first-node "def X:\n    n: Int :- 0\n\n    -> alive\n")
           fs (:fields (first (filter #(= :data-section (:node %))
                                      (:body n))))]
       (is (not (contains? (first fs) :modifier))
@@ -1183,7 +1187,7 @@ def main:
 
 (deftest f18-l1prime-landing-2-statement-form-let-in-then-clause-lands
   (testing "F18 L1' Landing 2 — the successor shape (statement-form `let x = expr` inside a `then:` clause) parses cleanly. Same visibility scope (bindings visible to subsequent `then:` stmts and field updates); no separate clause-order concern (let-stmt is a statement inside `then:` `:stmts`, not a distinct clause)."
-    (let [n (first-node "def X:\n    n: Int = 0\n\n    -> alive\n\n    alive <: bump -> alive\n        then:\n            let k = 5\n            n => n + k\n")
+    (let [n (first-node "def X:\n    n: Int :- 0\n\n    -> alive\n\n    alive <: bump -> alive\n        then:\n            let k = 5\n            n => n + k\n")
           txns (filter #(= :transition (:node %)) (:body n))
           bump (first (filter #(get-in % [:receive :glyph]) txns))
           then-c (first (filter #(= :then-clause (:node %)) (:body bump)))
@@ -1194,7 +1198,7 @@ def main:
 
 (deftest f18-l1prime-landing-2-statement-form-let-with-type-annotation
   (testing "F18 L1' Landing 2 — statement-form `let name: Type = expr` (with explicit type) is legal alongside the type-inferred `let name = expr`. Both surfaces route through `parse-let-statement` (F18 L1). Verifies the migration path preserves both flavors; the retired sub-block only supported the bare form (`let: k: expr`)."
-    (let [n (first-node "def X:\n    n: Int = 0\n\n    -> alive\n\n    alive <: bump -> alive\n        then:\n            let k: Int = 5\n            n => n + k\n")
+    (let [n (first-node "def X:\n    n: Int :- 0\n\n    -> alive\n\n    alive <: bump -> alive\n        then:\n            let k: Int = 5\n            n => n + k\n")
           txns (filter #(= :transition (:node %)) (:body n))
           bump (first (filter #(get-in % [:receive :glyph]) txns))
           then-c (first (filter #(= :then-clause (:node %)) (:body bump)))
@@ -1264,7 +1268,7 @@ def main:
 
 (deftest f70-i6-prefix-send-parses
   (testing "F70 I6 — prefix `|> receiver.method(args)` parses as :emit with target=receiver, msg=method, args=args."
-    (let [n (first-node "def main:\n    n: Int = 0\n    -> running\n        then: |> self.bump(by: 1)\n")
+    (let [n (first-node "def main:\n    n: Int :- 0\n    -> running\n        then: |> self.bump(by: 1)\n")
           t (first (filter #(= :transition (:node %)) (:body n)))
           then-c (first (:body t))
           emit-stmt (first (:stmts then-c))]
@@ -1298,7 +1302,7 @@ def main:
 
 (deftest f70-i3-then-accepts-sends-and-updates-mixed
   (testing "F70 I3 — `then:` accepts both `<field> => <expr>` updates and arbitrary statements (sends, prints). AST splits into `:updates` and `:stmts` bags."
-    (let [n (first-node "def A:\n    n: Int = 0\n\n    -> alive\n\n    alive <: bump -> alive\n        then:\n            n => n + 1\n            :> notified\n")
+    (let [n (first-node "def A:\n    n: Int :- 0\n\n    -> alive\n\n    alive <: bump -> alive\n        then:\n            n => n + 1\n            :> notified\n")
           t (first (filter #(and (= :transition (:node %))
                                  (= "alive" (get-in % [:source :name])))
                             (:body n)))
@@ -1313,7 +1317,7 @@ def main:
 
 (deftest f70-i3-multi-then-clauses-allowed
   (testing "F70 I3 — multiple `then:` clauses per transition body are allowed (the then: → then: migration produces bodies with multiple then-blocks that merge at lowering)."
-    (let [n (first-node "def A:\n    n: Int = 0\n\n    -> alive\n\n    alive <: bump -> alive\n        then: n => n + 1\n        then: :> notified\n")
+    (let [n (first-node "def A:\n    n: Int :- 0\n\n    -> alive\n\n    alive <: bump -> alive\n        then: n => n + 1\n        then: :> notified\n")
           t (first (filter #(and (= :transition (:node %))
                                  (= "alive" (get-in % [:source :name])))
                             (:body n)))
@@ -1340,23 +1344,27 @@ def main:
 
 (deftest l2a-def-body-proposition-parses-as-class-level
   (testing "a def-body `|:` is retained as a class-level proposition in declaration order"
-    (let [n    (first-node "def Counter:\n    n: Int = 0\n\n    |: n >= 0\n\n    -> ready\n")
+    (let [n    (first-node "def Counter:\n    n: Int :- 0\n\n    |: n >= 0\n\n    -> ready\n")
           prop (first (filter #(= :proposition (:node %)) (:body n)))]
       (is (= :def-atom (:node n)))
-      (is (= [:data-section :proposition :transition]
+      ;; hickey-cycle-314 Phase C — `n: Int :- 0` on an atom body
+      ;; promotes to an `:observable` (ratified type-first observation
+      ;; shape), reordering the body kinds list but keeping the
+      ;; declaration-order contract.
+      (is (= [:data-section :observable :proposition :transition]
              (mapv :node (:body n))))
       (is (= ">=" (get-in prop [:predicate :op]))))))
 
 (deftest l2a-arm-body-proposition-parses-before-then
   (testing "an arm-body `|:` is an ordered selector before its then clause"
-    (let [n    (first-node "def Counter:\n    n: Int = 0\n\n    ready <: bump(by: Int) -> ready\n        |: by > 0\n        then: n => n + by\n")
+    (let [n    (first-node "def Counter:\n    n: Int :- 0\n\n    ready <: bump(by: Int) -> ready\n        |: by > 0\n        then: n => n + by\n")
           body (:body (first (filter #(= :transition (:node %)) (:body n))))]
       (is (= [:proposition :then-clause] (mapv :node body)))
       (is (= "by" (get-in body [0 :predicate :left :name]))))))
 
 (deftest l2a-then-body-proposition-parses-as-post-statement-assertion
   (testing "a `|:` inside then stays in the ordered statement bag at its execution position"
-    (let [n      (first-node "def Counter:\n    n: Int = 0\n\n    ready <: bump(by: Int) -> ready\n        then:\n            let checked = by\n            |: checked > 0\n            n => n + checked\n")
+    (let [n      (first-node "def Counter:\n    n: Int :- 0\n\n    ready <: bump(by: Int) -> ready\n        then:\n            let checked = by\n            |: checked > 0\n            n => n + checked\n")
           clause (first (:body (first (filter #(= :transition (:node %))
                                              (:body n)))))]
       (is (= :then-clause (:node clause)))
@@ -1365,7 +1373,7 @@ def main:
 
 (deftest l2a-observation-body-proposition-parses-as-scoped-bound
   (testing "an observation-body `|: T: Bound` attaches to the explicit-return observable"
-    (let [n    (first-node "def Pipeline:\n    total: Int = 0\n\n    sum :- Out\n        |: Out: Addable\n    = self.total\n")
+    (let [n    (first-node "def Pipeline:\n    total: Int :- 0\n\n    sum :- Out\n        |: Out: Addable\n    = self.total\n")
           obs  (first (filter #(= :observable (:node %)) (:sections n)))
           prop (first (:propositions obs))]
       (is (= "Out" (get-in obs [:return-type :name])))
@@ -1379,7 +1387,7 @@ def main:
 
 (deftest l2a-typed-proposition-attaches-error-type-and-args
   (testing "`as ErrorType(field: value)` normalizes its type and named argument map"
-    (let [n    (first-node "def Counter:\n    n: Int = 0\n\n    |: n >= 0 as OutOfRange(value: n)\n\n    -> ready\n")
+    (let [n    (first-node "def Counter:\n    n: Int :- 0\n\n    |: n >= 0 as OutOfRange(value: n)\n\n    -> ready\n")
           prop (first (filter #(= :proposition (:node %)) (:body n)))]
       (is (= {:node :type-ref :name "OutOfRange"} (:as-error-type prop)))
       (is (= #{"value"} (set (keys (:as-error-args prop)))))
@@ -1404,7 +1412,7 @@ def main:
 (deftest l8-computed-section-header-retired
   (testing "L8 — `computed:` as a body-section header is retired; the parser rejects it via the generic body-item dispatch."
     (is (thrown? clojure.lang.ExceptionInfo
-                 (p/parse "def V:\n    n: Int\n\n    computed:\n        doubled: Int = n * 2\n")))))
+                 (p/parse "def V:\n    n: Int\n\n    computed:\n        doubled: Int :- n * 2\n")))))
 
 (deftest l8-direct-observable-parses-at-def-body
   (testing "L8 — the direct observable spelling (`name :- expr`) replaces `computed:` for zero-arg computed fields at def-body position."
@@ -1482,8 +1490,8 @@ def main:
 (deftest r7-def-plugin-fields-reshapes-to-def-plugin
   (testing "R7 PR-3 — `def plugin:` with fields-only body reshapes to :def-plugin AST node"
     (let [ast (p/parse (str "def plugin:\n"
-                            "    name: String = \"std.env\"\n"
-                            "    version: SemVer = SemVer(0, 1, 0)\n"))
+                            "    name: String :- \"std.env\"\n"
+                            "    version: SemVer :- SemVer(0, 1, 0)\n"))
           plugin-def (first ast)]
       (is (= :def-plugin (:node plugin-def)))
       (is (= "plugin"    (:name plugin-def)))
@@ -1502,7 +1510,7 @@ def main:
 (deftest r7-def-plugin-foreign-block-symbol
   (testing "R7 PR-4 — `foreign \"libc\":` with `symbol` entry parses into :foreign-blocks"
     (let [ast (p/parse (str "def plugin:\n"
-                            "    name: String = \"std.env\"\n"
+                            "    name: String :- \"std.env\"\n"
                             "    foreign \"libc\":\n"
                             "        symbol \"getenv\" -> (name: CString) -> CString\n"))
           pd  (first ast)]
@@ -1521,9 +1529,9 @@ def main:
 (deftest a-def-plugin-named-atom-sets-plugin-atom-name
   (testing "A+B (2026-11-20) — `def plugin <AtomName>:` captures AtomName as :plugin-atom-name on the :def-plugin node. Post-parse synthesis reads this field to decide whether to build a companion wrapper atom."
     (let [ast (p/parse (str "def plugin Libc:\n"
-                            "    name: String! = \"libc\"\n"
-                            "    version: SemVer! = SemVer(0, 1, 0)\n"
-                            "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"))
+                            "    name: String! :- \"libc\"\n"
+                            "    version: SemVer! :- SemVer(0, 1, 0)\n"
+                            "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"))
           pd  (first ast)]
       (is (= :def-plugin   (:node pd)))
       (is (= "Libc"        (:plugin-atom-name pd))))))
@@ -1531,9 +1539,9 @@ def main:
 (deftest a-def-plugin-without-atom-name-omits-field
   (testing "A+B — `def plugin:` without a TitleCase ident after `plugin` keeps :plugin-atom-name nil / absent. Preserves the pre-A+B shape for plugins that build their companion atom by hand."
     (let [ast (p/parse (str "def plugin:\n"
-                            "    name: String! = \"libc\"\n"
-                            "    version: SemVer! = SemVer(0, 1, 0)\n"
-                            "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"))
+                            "    name: String! :- \"libc\"\n"
+                            "    version: SemVer! :- SemVer(0, 1, 0)\n"
+                            "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"))
           pd  (first ast)]
       (is (= :def-plugin (:node pd)))
       (is (nil? (:plugin-atom-name pd))))))
@@ -1541,9 +1549,9 @@ def main:
 (deftest a-symbol-as-form-derives-c-signature-and-auto-method
   (testing "A — `symbol \"c_name\" as <method>(params) -> ReturnType`. The Corvid method signature is authoritative; the C-side foreign signature derives from it (String! → CString, primitives pass-through). The entry carries :auto-method for post-parse synthesis."
     (let [ast (p/parse (str "def plugin Libc:\n"
-                            "    name: String! = \"libc\"\n"
-                            "    version: SemVer! = SemVer(0, 1, 0)\n"
-                            "    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
+                            "    name: String! :- \"libc\"\n"
+                            "    version: SemVer! :- SemVer(0, 1, 0)\n"
+                            "    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"
                             "    foreign \"libc\":\n"
                             "        symbol \"puts\" as puts_(line: String!) -> Int\n"))
           e   (get-in (first ast) [:foreign-blocks 0 :entries 0])]
@@ -1568,7 +1576,7 @@ def main:
 (deftest r7-def-plugin-multiple-foreign-blocks
   (testing "R7 PR-4 — multiple `foreign` blocks in one manifest (multi-library) parse in order"
     (let [ast (p/parse (str "def plugin:\n"
-                            "    name: String = \"x\"\n"
+                            "    name: String :- \"x\"\n"
                             "    foreign \"libc\":\n"
                             "        symbol \"open\" -> (path: CString, flags: Int32, mode: Int32) -> Int32\n"
                             "        symbol \"close\" -> (fd: Int32) -> Int32\n"
@@ -1586,7 +1594,7 @@ def main:
 (deftest fl-12-def-plugin-foreign-block-type-entry-bare
   (testing "FL-12 — bare `type \"NSFoo\"` (no `as` clause) registers the ObjC name as its own alias"
     (let [ast (p/parse (str "def plugin:\n"
-                            "    name: String = \"fl12\"\n"
+                            "    name: String :- \"fl12\"\n"
                             "    foreign \"Foundation\":\n"
                             "        type \"NSURLSession\"\n"))
           e   (get-in (first ast) [:foreign-blocks 0 :entries 0])]
@@ -1598,7 +1606,7 @@ def main:
 (deftest fl-12-def-plugin-foreign-block-type-entry-explicit-alias
   (testing "FL-12 — `type \"NSFoo\" as Bar` records the explicit alias for shorter downstream refs"
     (let [ast (p/parse (str "def plugin:\n"
-                            "    name: String = \"fl12\"\n"
+                            "    name: String :- \"fl12\"\n"
                             "    foreign \"Foundation\":\n"
                             "        type \"NSURLRequest\" as Request\n"))
           e   (get-in (first ast) [:foreign-blocks 0 :entries 0])]
@@ -1609,7 +1617,7 @@ def main:
 (deftest opaque-handle-foreign-entry-bare
   (testing "`opaque_handle \"NSFoo\"` parses as :opaque-handle kind with alias = the ObjC name"
     (let [ast (p/parse (str "def plugin:\n"
-                            "    name: String = \"appkit\"\n"
+                            "    name: String :- \"appkit\"\n"
                             "    foreign \"appkit\":\n"
                             "        opaque_handle \"NSImage\"\n"))
           e   (get-in (first ast) [:foreign-blocks 0 :entries 0])]
@@ -1620,7 +1628,7 @@ def main:
 (deftest opaque-handle-foreign-entry-explicit-alias
   (testing "`opaque_handle \"NSFoo\" as Bar` records the explicit alias"
     (let [ast (p/parse (str "def plugin:\n"
-                            "    name: String = \"appkit\"\n"
+                            "    name: String :- \"appkit\"\n"
                             "    foreign \"appkit\":\n"
                             "        opaque_handle \"NSImage\" as Image\n"))
           e   (get-in (first ast) [:foreign-blocks 0 :entries 0])]
@@ -1631,7 +1639,7 @@ def main:
 (deftest cb1-def-plugin-foreign-block-callback-entry
   (testing "CB-1 — `callback \"sym\" -> Atom.msg` parses into a :callback entry"
     (let [ast (p/parse (str "def plugin:\n"
-                            "    name: String = \"appkit\"\n"
+                            "    name: String :- \"appkit\"\n"
                             "    foreign \"appkit\":\n"
                             "        callback \"ak_subscribe_key\" -> Keyboard._on_key\n"))
           e   (get-in (first ast) [:foreign-blocks 0 :entries 0])]
@@ -1643,7 +1651,7 @@ def main:
 (deftest cb1-def-plugin-foreign-block-callback-alongside-symbol
   (testing "CB-1 — `callback` and `symbol` entries coexist in the same foreign block"
     (let [ast (p/parse (str "def plugin:\n"
-                            "    name: String = \"appkit\"\n"
+                            "    name: String :- \"appkit\"\n"
                             "    foreign \"appkit\":\n"
                             "        symbol \"ak_prep\" -> () -> Int32\n"
                             "        callback \"ak_subscribe_key\" -> Keyboard._on_key\n"
@@ -1723,7 +1731,7 @@ def main:
 (deftest track-b1-bare-or-arm-produces-single-nil-pattern-arm
   (testing "Track B/1 — bare `or:` after a `|>` sync send produces `:arms` = [{:pattern nil :body [...]}]. Terminal shape from day one; the legacy `:or-body` field is retired at parse output."
     (let [emit-node (first-emit-with-arms
-                     "def S:\n    -> running\n\ndef B:\n    s: S = S()\n    -> running\n        then:\n            |> s.ping()\n            or:\n                |> s.ping()\n")]
+                     "def S:\n    -> running\n\ndef B:\n    s: S :- S()\n    -> running\n        then:\n            |> s.ping()\n            or:\n                |> s.ping()\n")]
       (is (some? emit-node) "found an :emit node carrying :arms")
       (is (= 1 (count (:arms emit-node))))
       (is (nil? (:pattern (first (:arms emit-node))))
@@ -1734,7 +1742,7 @@ def main:
 (deftest track-b1-or-bind-arm-parses-with-bind-pattern
   (testing "Track B/1 — `or e:` after a `|>` sync send parses into a single arm whose pattern is `{:kind :bind :name \"e\"}`. Lower rejects this shape today (`Track B/3` fail-nyi); parser must still accept it and record the bound name."
     (let [emit-node (first-emit-with-arms
-                     "def S:\n    -> running\n\ndef B:\n    s: S = S()\n    -> running\n        then:\n            |> s.ping()\n            or e:\n                |> s.ping()\n")]
+                     "def S:\n    -> running\n\ndef B:\n    s: S :- S()\n    -> running\n        then:\n            |> s.ping()\n            or e:\n                |> s.ping()\n")]
       (is (some? emit-node))
       (is (= 1 (count (:arms emit-node))))
       (is (= {:kind :bind :name "e"} (:pattern (first (:arms emit-node))))))))
@@ -1742,7 +1750,7 @@ def main:
 (deftest track-b1-or-typed-arm-with-empty-parens-parses-as-case
   (testing "Track B/1 — `or T():` is the no-payload typed match; distinguished from bind by the trailing `(`. Parses into `{:kind :case :name \"T\" :bindings []}` even with empty parens."
     (let [emit-node (first-emit-with-arms
-                     "def S:\n    -> running\n\ndef B:\n    s: S = S()\n    -> running\n        then:\n            |> s.ping()\n            or MyError():\n                |> s.ping()\n")]
+                     "def S:\n    -> running\n\ndef B:\n    s: S :- S()\n    -> running\n        then:\n            |> s.ping()\n            or MyError():\n                |> s.ping()\n")]
       (is (some? emit-node))
       (is (= {:kind :case :name "MyError" :bindings []}
              (:pattern (first (:arms emit-node))))))))
@@ -1750,7 +1758,7 @@ def main:
 (deftest track-b1-or-typed-arm-with-destructure-bindings-parses
   (testing "Track B/1 — `or T(field: let x):` parses the payload bindings using the same shape as `<:` case patterns: `{:field <str> :as <str>}` per binding entry."
     (let [emit-node (first-emit-with-arms
-                     "def S:\n    -> running\n\ndef B:\n    s: S = S()\n    -> running\n        then:\n            |> s.ping()\n            or MyError(msg: let m):\n                |> s.ping()\n")]
+                     "def S:\n    -> running\n\ndef B:\n    s: S :- S()\n    -> running\n        then:\n            |> s.ping()\n            or MyError(msg: let m):\n                |> s.ping()\n")]
       (is (some? emit-node))
       (let [pat (:pattern (first (:arms emit-node)))]
         (is (= :case (:kind pat)))
@@ -1760,7 +1768,7 @@ def main:
 (deftest track-b1-multiple-or-arms-chain-in-source-order
   (testing "Track B/1 — several sibling `or ...:` blocks chain into a single `:arms` vector preserving source order. Bare, bind, and typed arms may co-exist; dispatch order is exactly the parse order."
     (let [emit-node (first-emit-with-arms
-                     "def S:\n    -> running\n\ndef B:\n    s: S = S()\n    -> running\n        then:\n            |> s.ping()\n            or MyError(msg: let m):\n                |> s.ping()\n            or e:\n                |> s.ping()\n            or:\n                |> s.ping()\n")]
+                     "def S:\n    -> running\n\ndef B:\n    s: S :- S()\n    -> running\n        then:\n            |> s.ping()\n            or MyError(msg: let m):\n                |> s.ping()\n            or e:\n                |> s.ping()\n            or:\n                |> s.ping()\n")]
       (is (some? emit-node))
       (is (= 3 (count (:arms emit-node))))
       (is (= :case (get-in emit-node [:arms 0 :pattern :kind])))
@@ -1812,7 +1820,7 @@ def main:
 (deftest g-or-arm-inline-single-stmt-body-accepted
   (testing "G (2026-11-20, hickey-cycle-270) — inline single-statement body on the same line as `or <Pattern>:` is accepted. Prior Track B/1 restriction landed without a cited rationale; removed as part of the streamline-candidates pass. Block form still parses."
     (let [emit-node (first-emit-with-arms
-                     "def S:\n    -> running\n\ndef B:\n    s: S = S()\n    -> running\n        then:\n            |> s.ping()\n            or: |> s.ping()\n")]
+                     "def S:\n    -> running\n\ndef B:\n    s: S :- S()\n    -> running\n        then:\n            |> s.ping()\n            or: |> s.ping()\n")]
       (is (some? emit-node) "found an :emit node carrying :arms")
       (is (= 1 (count (:arms emit-node))))
       (is (nil? (:pattern (first (:arms emit-node))))
@@ -1823,7 +1831,7 @@ def main:
 (deftest d-grouped-transition-expands-to-n-arms
   (testing "D (2026-11-20, hickey-cycle-271) — `<source> <: <msg>(args):` followed by indented `|: <guard> -> <target>` arms produces N `:transition` nodes (one per arm), each sharing the group's source+receive and carrying the arm's target+body (guard proposition prepended to body). `|: else` is the unguarded fall-through arm — target with no proposition prefix."
     (let [root (p/parse (str "def main:\n"
-                             "    n: Int! = 0\n"
+                             "    n: Int! :- 0\n"
                              "    -> idle\n"
                              "    idle <: tick:\n"
                              "        |: n > 0 -> idle then: print(\"pos\")\n"
@@ -1858,7 +1866,7 @@ def main:
 (deftest d-grouped-transition-elvis-fall-through
   (testing "hickey-cycle-300 (2026-11-24) — `|?: <target> [body]` is the preferred fall-through form in receive-arm position, parallel to the cycle-292 expression-position glyph. No `->` glyph (nothing to separate from a guard). Same semantics as `|: else -> <target>`: unguarded, must be last, max one per group. Legacy `|: else -> <target>` form still parses (soft-deprecated)."
     (let [root (p/parse (str "def main:\n"
-                             "    n: Int! = 0\n"
+                             "    n: Int! :- 0\n"
                              "    -> idle\n"
                              "    idle <: tick:\n"
                              "        |:  n > 0 -> idle then: print(\"pos\")\n"
@@ -1933,7 +1941,7 @@ def main:
 
       (testing "keyword-less form produces :alias-stmt with the same shape"
         (let [inner (inner-alias (str "def Thing:\n"
-                                      "    n: Int! = 0\n"
+                                      "    n: Int! :- 0\n"
                                       "    word :- String!\n"
                                       "        fizz :- \"hi\"\n"
                                       "        fizz\n"))]
@@ -1943,7 +1951,7 @@ def main:
 
       (testing "classic `alias <name> :- <expr>` form still parses as :alias-stmt"
         (let [inner (inner-alias (str "def Thing:\n"
-                                      "    n: Int! = 0\n"
+                                      "    n: Int! :- 0\n"
                                       "    word :- String!\n"
                                       "        alias fizz :- \"hi\"\n"
                                       "        fizz\n"))]
@@ -1952,8 +1960,8 @@ def main:
           (is (= "fizz" (:name inner)))))
 
       (testing "both forms produce an identical :alias-stmt node"
-        (is (= (inner-alias "def Thing:\n    n: Int! = 0\n    word :- String!\n        fizz :- \"hi\"\n        fizz\n")
-               (inner-alias "def Thing:\n    n: Int! = 0\n    word :- String!\n        alias fizz :- \"hi\"\n        fizz\n"))
+        (is (= (inner-alias "def Thing:\n    n: Int! :- 0\n    word :- String!\n        fizz :- \"hi\"\n        fizz\n")
+               (inner-alias "def Thing:\n    n: Int! :- 0\n    word :- String!\n        alias fizz :- \"hi\"\n        fizz\n"))
             "AST-level equality: the keyword is pure syntactic sugar for the nested binding form, no distinguishing metadata leaks downstream")))))
 
 (deftest hickey-cycle-292-closing-arm-glyph
@@ -1968,8 +1976,8 @@ def main:
                 (get-in obs [:expr :stmts 0 :expr])))]
 
       (testing "inline `||: cond : a |?: b` produces the same two-arm AST as `||: cond : a ||: else : b`"
-        (let [with-closing (dispatch-expr "def Thing:\n    n: Int! = 0\n    word :- String!\n        ||: n > 0 : \"yes\" |?: \"no\"\n")
-              with-else    (dispatch-expr "def Thing:\n    n: Int! = 0\n    word :- String!\n        ||: n > 0 : \"yes\" ||: else : \"no\"\n")]
+        (let [with-closing (dispatch-expr "def Thing:\n    n: Int! :- 0\n    word :- String!\n        ||: n > 0 : \"yes\" |?: \"no\"\n")
+              with-else    (dispatch-expr "def Thing:\n    n: Int! :- 0\n    word :- String!\n        ||: n > 0 : \"yes\" ||: else : \"no\"\n")]
           (is (= :multi-arm-dispatch (:node with-closing)))
           (is (= 2 (count (:arms with-closing))))
           (is (= :else-marker (get-in with-closing [:arms 1 :guard :node]))
@@ -1978,7 +1986,7 @@ def main:
               "AST equality: `|?:` is pure syntactic sugar for the `||: else :` tail, no distinguishing metadata leaks downstream")))
 
       (testing "multi-arm chain with `|?:` terminator"
-        (let [expr (dispatch-expr "def Thing:\n    n: Int! = 0\n    word :- String!\n        ||: n > 10 : \"big\" ||: n > 0 : \"small\" |?: \"zero-or-less\"\n")]
+        (let [expr (dispatch-expr "def Thing:\n    n: Int! :- 0\n    word :- String!\n        ||: n > 10 : \"big\" ||: n > 0 : \"small\" |?: \"zero-or-less\"\n")]
           (is (= 3 (count (:arms expr))))
           (is (= :else-marker (get-in expr [:arms 2 :guard :node])))))
 

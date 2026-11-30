@@ -5,9 +5,9 @@
 
 (def happy-src
   "def plugin:
-    name:    String!       = \"std.console\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"std.console\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
 ")
 
@@ -21,7 +21,7 @@
        (catch clojure.lang.ExceptionInfo e e)))
 
 (deftest returns-nil-when-no-def-plugin
-  (let [src   "def Foo:\n    x: Int! = 1\n"
+  (let [src   "def Foo:\n    x: Int! :- 1\n"
         nodes (parse/parse src)]
     (is (nil? (pm/extract nodes)))))
 
@@ -40,9 +40,9 @@
       (is (= :def-plugin (get-in m [:source-node :node]))))))
 
 (deftest missing-required-field-fails
-  (doseq [[field remaining] [["name"    "    version: SemVer!       = SemVer(0, 1, 0)\n    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"]
-                             ["version" "    name:    String!       = \"p\"\n    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"]
-                             ["compat"  "    name:    String!       = \"p\"\n    version: SemVer!       = SemVer(0, 1, 0)\n"]]]
+  (doseq [[field remaining] [["name"    "    version: SemVer!      :- SemVer(0, 1, 0)\n    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"]
+                             ["version" "    name:    String!      :- \"p\"\n    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0), max: SemVer(2, 0, 0))\n"]
+                             ["compat"  "    name:    String!      :- \"p\"\n    version: SemVer!      :- SemVer(0, 1, 0)\n"]]]
     (testing (str "missing " field)
       (let [ex (extract-or-err (str "def plugin:\n" remaining))]
         (is (some? ex) (str "expected throw when `" field "` is absent"))
@@ -53,9 +53,9 @@
 
 (deftest version-must-be-semver-call
   (let [src   "def plugin:
-    name:    String!       = \"p\"
-    version: SemVer!       = \"0.1.0\"
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"p\"
+    version: SemVer!      :- \"0.1.0\"
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
 "
         ex (extract-or-err src)]
@@ -64,9 +64,9 @@
 
 (deftest compat-must-be-version-range-call
   (let [src   "def plugin:
-    name:    String!       = \"p\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = SemVer(1, 0, 0)
+    name:    String!      :- \"p\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- SemVer(1, 0, 0)
 "
         ex (extract-or-err src)]
     (is (some? ex))
@@ -74,9 +74,9 @@
 
 (deftest semver-rejects-wrong-arity
   (let [src   "def plugin:
-    name:    String!       = \"p\"
-    version: SemVer!       = SemVer(0, 1)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"p\"
+    version: SemVer!      :- SemVer(0, 1)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
 "
         ex (extract-or-err src)]
@@ -85,9 +85,9 @@
 
 (deftest version-range-rejects-missing-max
   (let [src   "def plugin:
-    name:    String!       = \"p\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0))
+    name:    String!      :- \"p\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0))
 "
         ex (extract-or-err src)]
     (is (some? ex))
@@ -95,11 +95,11 @@
 
 (deftest unknown-manifest-field-rejected
   (let [src   "def plugin:
-    name:    String!       = \"p\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"p\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
-    author:  String!       = \"nobody\"
+    author:  String!      :- \"nobody\"
 "
         ex (extract-or-err src)]
     (is (some? ex))
@@ -108,9 +108,9 @@
 
 (deftest wrong-type-annotation-rejected
   (let [src   "def plugin:
-    name:    Int!          = \"p\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    Int!         :- \"p\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
 "
         ex (extract-or-err src)]
@@ -120,9 +120,9 @@
 
 (deftest foreign-blocks-passed-through
   (let [src   "def plugin:
-    name:    String!       = \"p\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"p\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
 
     foreign \"libc\":
@@ -142,26 +142,26 @@
     (is (= :def-plugin (:node (pm/find-def-plugin nodes))))))
 
 (deftest find-def-plugin-nil-when-absent
-  (is (nil? (pm/find-def-plugin (parse/parse "def Foo:\n    x: Int! = 1\n")))))
+  (is (nil? (pm/find-def-plugin (parse/parse "def Foo:\n    x: Int! :- 1\n")))))
 
 ;; ============================================================================
 ;; B4 (F76) — linker gate: `use plugin: Plugin` outside plugin modules
 ;; ============================================================================
 
 (deftest gate-noop-when-no-plugin-uses
-  (let [nodes (parse/parse "def Foo:\n    x: Int! = 1\n")]
+  (let [nodes (parse/parse "def Foo:\n    x: Int! :- 1\n")]
     (is (nil? (pm/validate-plugin-capability-uses! nodes)))))
 
 (deftest gate-noop-when-plugin-marker-present
   (let [src   "def plugin:
-    name:    String!       = \"p\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"p\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
 
 def Console:
     use plugin: Plugin
-    x: Int! = 1
+    x: Int! :- 1
 "
         nodes (parse/parse src)]
     (is (nil? (pm/validate-plugin-capability-uses! nodes))
@@ -170,7 +170,7 @@ def Console:
 (deftest gate-rejects-plugin-use-without-marker
   (let [src   "def App:
     use plugin: Plugin
-    x: Int! = 1
+    x: Int! :- 1
 "
         nodes (parse/parse src)
         ex    (try (pm/validate-plugin-capability-uses! nodes)
@@ -186,7 +186,7 @@ def Console:
 (deftest gate-rejects-any-plugin-bind-name
   (let [src   "def App:
     use ext: Plugin
-    x: Int! = 1
+    x: Int! :- 1
 "
         nodes (parse/parse src)
         ex    (try (pm/validate-plugin-capability-uses! nodes)
@@ -198,7 +198,7 @@ def Console:
 (deftest gate-allows-non-plugin-capability-imports
   (let [src   "def App:
     use console: Console
-    x: Int! = 1
+    x: Int! :- 1
 "
         nodes (parse/parse src)]
     (is (nil? (pm/validate-plugin-capability-uses! nodes))
@@ -210,9 +210,9 @@ def Console:
 
 (def foreign-block-src
   "def plugin:
-    name:    String!       = \"p\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"p\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
 
     foreign \"libc\":
@@ -231,9 +231,9 @@ def Console:
 
 (deftest foreign-index-rejects-collision
   (let [m   (pm/extract (parse/parse "def plugin:
-    name:    String!       = \"p\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"p\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
 
     foreign \"libc\":
@@ -253,7 +253,7 @@ def Console:
   (let [full (str foreign-block-src "
 def Console:
     use plugin: Plugin
-    x: Int! = plugin.get(\"write\")
+    x: Int! :- plugin.get(\"write\")
 ")
         nodes    (parse/parse full)
         manifest (pm/extract nodes)]
@@ -263,7 +263,7 @@ def Console:
   (let [full (str foreign-block-src "
 def Console:
     use plugin: Plugin
-    x: Int! = plugin.get(\"nope\")
+    x: Int! :- plugin.get(\"nope\")
 ")
         nodes    (parse/parse full)
         manifest (pm/extract nodes)
@@ -278,8 +278,8 @@ def Console:
   (let [full (str foreign-block-src "
 def Console:
     use plugin: Plugin
-    key: String! = \"write\"
-    x: Int! = plugin.get(self.key)
+    key: String! :- \"write\"
+    x: Int! :- plugin.get(self.key)
 ")
         nodes    (parse/parse full)
         manifest (pm/extract nodes)
@@ -290,7 +290,7 @@ def Console:
     (is (= :plugin-get-non-literal-arg (:kind (ex-data ex))))))
 
 (deftest resolve-noop-on-non-plugin-module
-  (let [nodes (parse/parse "def Foo:\n    x: Int! = 1\n")]
+  (let [nodes (parse/parse "def Foo:\n    x: Int! :- 1\n")]
     (is (nil? (pm/validate-plugin-symbol-refs! nodes nil)))))
 
 ;; ============================================================================
@@ -301,9 +301,9 @@ def Console:
 
 (def plugin-a-src
   "def plugin:
-    name:    String!       = \"a\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"a\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
 
     foreign \"liba\":
@@ -312,9 +312,9 @@ def Console:
 
 (def plugin-b-src
   "def plugin:
-    name:    String!       = \"b\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"b\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
 
     foreign \"libb\":
@@ -326,7 +326,7 @@ def Console:
     (let [b-full (str plugin-b-src "
 def BCap:
     use plugin: Plugin
-    x: Int! = plugin.get(\"sym_a\")
+    x: Int! :- plugin.get(\"sym_a\")
 ")
           nodes    (parse/parse b-full)
           manifest (pm/extract nodes)
@@ -354,9 +354,9 @@ def BCap:
 (deftest cross-plugin-b-can-reuse-a-library-name
   (testing "two plugins may declare the same library (libc) with disjoint symbols"
     (let [same-lib "def plugin:
-    name:    String!       = \"b\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"b\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
 
     foreign \"liba\":
@@ -364,7 +364,7 @@ def BCap:
 
 def BCap:
     use plugin: Plugin
-    x: Int! = plugin.get(\"sym_b\")
+    x: Int! :- plugin.get(\"sym_b\")
 "
           nodes    (parse/parse same-lib)
           manifest (pm/extract nodes)]
@@ -427,7 +427,7 @@ def BCap:
 (deftest extract-all-manifests-pass-through-order
   (let [nodes-a  (parse/parse plugin-a-src)
         nodes-b  (parse/parse plugin-b-src)
-        non-plug (parse/parse "def Foo:\n    x: Int! = 1\n")
+        non-plug (parse/parse "def Foo:\n    x: Int! :- 1\n")
         results  (pm/extract-all-manifests [nodes-a non-plug nodes-b])]
     (is (= 3 (count results)))
     (is (= "a" (:name (nth results 0))))
@@ -440,9 +440,9 @@ def BCap:
 
 (def fl-1-src
   "def plugin:
-    name:    String!       = \"p\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"p\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
 
     foreign \"libc\":
@@ -450,15 +450,20 @@ def BCap:
 
 def MyShim:
     use plugin: Plugin
-    handle: Int! = plugin.get(\"puts\")
+    handle: Int! :- plugin.get(\"puts\")
 ")
 
 (deftest fl-1-rewrites-plugin-get-to-foreign-ref
   (let [nodes    (parse/parse fl-1-src)
         manifest (pm/extract nodes)
         out      (pm/rewrite-plugin-refs nodes manifest)
-        field    (get-in out [1 :body 1 :fields 0])
-        deflt    (:default field)]
+        ;; hickey-cycle-314 Phase C — the `handle` field default migrated
+        ;; to an observation (`:- ` glyph); the rewriter's resolved node
+        ;; sits in `:expr` of the observable rather than `:default` of a
+        ;; field. The rewrite semantics are unchanged.
+        obs      (first (filter #(= :observable (:node %))
+                                (get-in out [1 :body])))
+        deflt    (:expr obs)]
     (is (= :foreign-ref (:node deflt)))
     (is (= "libc"       (:library deflt)))
     (is (= "puts"       (:symbol deflt)))
@@ -470,7 +475,7 @@ def MyShim:
       (is (= :call (get-in deflt [:orig-node :node]))))))
 
 (deftest fl-1-noop-on-non-plugin-module
-  (let [nodes (parse/parse "def Foo:\n    x: Int! = 1\n")]
+  (let [nodes (parse/parse "def Foo:\n    x: Int! :- 1\n")]
     (is (= nodes (pm/rewrite-plugin-refs nodes nil)))))
 
 (deftest fl-1-idempotent
@@ -483,9 +488,9 @@ def MyShim:
 
 (deftest fl-1-leaves-unrelated-calls-alone
   (let [src   "def plugin:
-    name:    String!       = \"p\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"p\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
 
     foreign \"libc\":
@@ -493,23 +498,28 @@ def MyShim:
 
 def MyShim:
     use plugin: Plugin
-    other: Int! = 42
-    handle: Int! = plugin.get(\"puts\")
+    other: Int! :- 42
+    handle: Int! :- plugin.get(\"puts\")
 "
         nodes    (parse/parse src)
         manifest (pm/extract nodes)
         out      (pm/rewrite-plugin-refs nodes manifest)
-        other    (get-in out [1 :body 1 :fields 0])]
-    (is (= :field (:node other)))
+        ;; hickey-cycle-314 Phase C — fields migrated to `:- ` promote to
+        ;; `:observable` on the atom body; locate the `other` observation
+        ;; directly and read its `:expr`.
+        other    (first (filter #(and (= :observable (:node %))
+                                      (= "other" (:name %)))
+                                (get-in out [1 :body])))]
+    (is (= :observable (:node other)))
     (is (= "other" (:name other)))
-    (is (= :lit-int (get-in other [:default :node]))
+    (is (= :lit-int (get-in other [:expr :node]))
         "non-plugin.get expressions untouched")))
 
 (deftest fl-1-rewrites-nested-inside-call-args
   (let [src   "def plugin:
-    name:    String!       = \"p\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"p\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
 
     foreign \"libc\":
@@ -517,12 +527,17 @@ def MyShim:
 
 def MyShim:
     use plugin: Plugin
-    handle: Int! = f(plugin.get(\"puts\"), 1)
+    handle: Int! :- f(plugin.get(\"puts\"), 1)
 "
         nodes    (parse/parse src)
         manifest (pm/extract nodes)
         out      (pm/rewrite-plugin-refs nodes manifest)
-        deflt    (get-in out [1 :body 1 :fields 0 :default])]
+        ;; hickey-cycle-314 Phase C — the `handle` field default migrated
+        ;; to an observation; the outer `:call` wrapping the rewritten
+        ;; `plugin.get` lands in `:expr` of the observable.
+        obs      (first (filter #(= :observable (:node %))
+                                (get-in out [1 :body])))
+        deflt    (:expr obs)]
     (is (= :call (:node deflt)))
     (is (= :foreign-ref (get-in deflt [:args 0 :value :node]))
         "plugin.get inside an outer call is rewritten in place")))
@@ -536,9 +551,9 @@ def MyShim:
 
 (def fl-13-src
   "def plugin:
-    name:    String!       = \"fl13\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"fl13\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
 
     foreign \"Foundation\":
@@ -558,9 +573,9 @@ def MyShim:
 
 (deftest fl-13-selector-index-rejects-collision
   (let [src "def plugin:
-    name:    String!       = \"fl13\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"fl13\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
     foreign \"A\":
         selector \"C1\" \"sel:\" -> (Int) -> Int
@@ -679,9 +694,9 @@ def MyAtom:
 
 (def fl-14-src
   "def plugin:
-    name:    String!       = \"fl14\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"fl14\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
 
     foreign \"Foundation\":
@@ -701,9 +716,9 @@ def MyAtom:
 
 (deftest fl-14-class-selector-index-rejects-collision
   (let [src "def plugin:
-    name:    String!       = \"fl14-col\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"fl14-col\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
     foreign \"A\":
         class_selector \"C1\" \"sel:\" -> (Int) -> Int
@@ -720,9 +735,9 @@ def MyAtom:
 
 (deftest fl-14-class-selector-index-does-not-see-instance-selectors
   (let [src "def plugin:
-    name:    String!       = \"fl14-mix\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"fl14-mix\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
     foreign \"Foundation\":
         selector \"NSString\" \"length\" -> () -> Int
@@ -738,9 +753,9 @@ def MyAtom:
     (is (not (contains? cls-idx "length")))
     ;; No cross-kind collision even when SEL names happen to overlap
     (let [src2 "def plugin:
-    name:    String!       = \"fl14-sameel\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"fl14-sameel\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
     foreign \"F\":
         selector       \"NSString\" \"copy\" -> () -> Int
@@ -862,9 +877,9 @@ def MyAtom:
 
 (deftest fl-12-collapses-alias-in-return-type
   (let [src "def plugin:
-    name:    String!       = \"fl12-return\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"fl12-return\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
     foreign \"Foundation\":
         type \"NSURLSession\"
@@ -882,9 +897,9 @@ def MyAtom:
 
 (deftest fl-12-collapses-alias-in-named-arg
   (let [src "def plugin:
-    name:    String!       = \"fl12-arg\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"fl12-arg\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
     foreign \"Foundation\":
         type \"NSString\" as NSStr
@@ -902,16 +917,16 @@ def MyAtom:
         "explicit `as NSStr` alias flows through named-arg field types")))
 
 (deftest fl-12-noop-when-no-def-plugin
-  (let [src   "def Foo:\n    x: Int! = 1\n"
+  (let [src   "def Foo:\n    x: Int! :- 1\n"
         nodes (parse/parse src)]
     (is (= nodes (pm/rewrite-objc-type-aliases nodes))
         "non-plugin modules pass through untouched")))
 
 (deftest fl-12-noop-when-no-type-entries
   (let [src "def plugin:
-    name:    String!       = \"fl12-none\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"fl12-none\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
     foreign \"libc\":
         symbol \"abs\" -> (Int) -> Int
@@ -922,9 +937,9 @@ def MyAtom:
 
 (deftest fl-12-leaves-non-alias-type-refs-alone
   (let [src "def plugin:
-    name:    String!       = \"fl12-mixed\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"fl12-mixed\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
     foreign \"Foundation\":
         type \"NSURLSession\"
@@ -947,9 +962,9 @@ def MyAtom:
 
 (deftest fl-12-is-idempotent
   (let [src "def plugin:
-    name:    String!       = \"fl12-idem\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"fl12-idem\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
     foreign \"Foundation\":
         type \"NSURLSession\"
@@ -972,9 +987,9 @@ def MyAtom:
 
 (def rt-shape-base
   "def plugin:
-    name:    String!       = \"appkit\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"appkit\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
 ")
 
@@ -986,21 +1001,21 @@ def MyAtom:
 
 (deftest runtime-shape-parses-dispatch-main-explicit
   (let [src   (str rt-shape-base
-                   "    runtime_shape: RuntimeShape! = RuntimeShape.dispatch_main\n")
+                   "    runtime_shape: RuntimeShape! :- RuntimeShape.dispatch_main\n")
         nodes (parse/parse src)
         m     (pm/extract nodes)]
     (is (= :dispatch-main (:runtime-shape m)))))
 
 (deftest runtime-shape-parses-main-runloop
   (let [src   (str rt-shape-base
-                   "    runtime_shape: RuntimeShape! = RuntimeShape.main_runloop\n")
+                   "    runtime_shape: RuntimeShape! :- RuntimeShape.main_runloop\n")
         nodes (parse/parse src)
         m     (pm/extract nodes)]
     (is (= :main-runloop (:runtime-shape m)))))
 
 (deftest runtime-shape-rejects-unknown-case
   (let [src   (str rt-shape-base
-                   "    runtime_shape: RuntimeShape! = RuntimeShape.gtk_main\n")
+                   "    runtime_shape: RuntimeShape! :- RuntimeShape.gtk_main\n")
         ex (extract-or-err src)]
     (is (some? ex) "unknown RuntimeShape case must throw")
     (is (= :plugin-manifest-invalid (:kind (ex-data ex))))
@@ -1009,7 +1024,7 @@ def MyAtom:
 
 (deftest runtime-shape-rejects-wrong-namespace
   (let [src   (str rt-shape-base
-                   "    runtime_shape: RuntimeShape! = SomethingElse.main_runloop\n")
+                   "    runtime_shape: RuntimeShape! :- SomethingElse.main_runloop\n")
         ex (extract-or-err src)]
     (is (some? ex) "wrong namespace must throw")
     (is (= :plugin-manifest-invalid (:kind (ex-data ex))))))
@@ -1020,7 +1035,7 @@ def MyAtom:
   ;; typo like `runtime_shpe:` reads as an unknown field, not as a
   ;; silent no-op.
   (let [src   (str rt-shape-base
-                   "    runtime_shpe: RuntimeShape! = RuntimeShape.main_runloop\n")
+                   "    runtime_shpe: RuntimeShape! :- RuntimeShape.main_runloop\n")
         ex (extract-or-err src)]
     (is (some? ex) "typo in field name must throw")
     (is (re-find #"runtime_shpe" (ex-message ex))
@@ -1035,9 +1050,9 @@ def MyAtom:
 
 (def cb-src-base
   "def plugin:
-    name:    String!       = \"appkit\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"appkit\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
     foreign \"appkit\":
         callback \"ak_subscribe_key\" -> Keyboard._on_key
@@ -1063,9 +1078,9 @@ def MyAtom:
 (deftest cb2-build-callback-index-collision
   (testing "two callback entries with the same subscribe-sym throw"
     (let [src (str "def plugin:
-    name:    String!       = \"appkit\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"appkit\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
     foreign \"appkit\":
         callback \"ak_subscribe_key\" -> Keyboard._on_key
@@ -1123,7 +1138,7 @@ def MyAtom:
 
 (deftest cb2-validate-noop-when-no-manifest
   (testing "validate-plugin-callbacks! is a no-op on non-plugin modules"
-    (let [nodes (parse/parse "def Foo:\n    x: Int! = 1\n")]
+    (let [nodes (parse/parse "def Foo:\n    x: Int! :- 1\n")]
       (is (nil? (pm/validate-plugin-callbacks! nodes nil))))))
 
 ;; ============================================================================

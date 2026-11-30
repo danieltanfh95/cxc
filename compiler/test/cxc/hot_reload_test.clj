@@ -13,8 +13,9 @@
 
 (def counter-src
   "def Counter:
-    n: Int = 0
-    -> idle
+    -> init
+        n : Int => 0
+    init -> idle
     idle <: bump -> idle
     -> end
 

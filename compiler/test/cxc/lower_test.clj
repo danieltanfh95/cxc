@@ -221,7 +221,7 @@
 
 (deftest record-defaults-fill-omitted-fields
   (testing "omitted field with a declared default is filled from the default"
-    (let [prog (lower-src "def V:\n    x: Int = 1\n    y: Int = 2\n\ndef main:\n    -> running\n        then: print(V(x: 10).y)\n")
+    (let [prog (lower-src "def V:\n    x: Int :- 1\n    y: Int :- 2\n\ndef main:\n    -> running\n        then: print(V(x: 10).y)\n")
           call (first (get-in prog [:main :body]))
           ctor (get-in call [:arg :target])]
       (is (= :struct-lit (:node ctor)))
@@ -283,7 +283,7 @@
 (deftest f40-record-fields-defaults-must-follow-required
   (testing "record V { x: Int = 1, y: Int } — defaulted before required is a compile error"
     (let [ex (try
-               (lower-src "def V:\n    x: Int = 1\n    y: Int\n\ndef main:\n    -> running\n        then: print(V(x: 10, y: 20).x)\n")
+               (lower-src "def V:\n    x: Int :- 1\n    y: Int\n\ndef main:\n    -> running\n        then: print(V(x: 10, y: 20).x)\n")
                nil
                (catch clojure.lang.ExceptionInfo e e))]
       (is ex "expected exception")
@@ -331,7 +331,7 @@
 (deftest f40-atom-ctor-duplicate-named-arg-rejected
   (testing "duplicate named arg on atom ctor fails"
     (let [ex (try
-               (lower-src "def Widget(a: Int, b: Int):\n    n: Int = a\n\ndef main:\n    w: Widget = Widget(a: 1, a: 2, b: 3)\n\n    -> running\n        then: print(0)\n")
+               (lower-src "def Widget(a: Int, b: Int):\n    -> init\n        n : Int => a\n\ndef main:\n    -> init\n        w : Widget => Widget(a: 1, a: 2, b: 3)\n\n    init -> running\n        then: print(0)\n")
                nil
                (catch clojure.lang.ExceptionInfo e e))]
       (is ex "expected exception")
@@ -341,7 +341,7 @@
 (deftest f40-atom-ctor-unknown-named-arg-rejected
   (testing "unknown named arg on atom ctor fails"
     (let [ex (try
-               (lower-src "def Widget(a: Int):\n    n: Int = a\n\ndef main:\n    w: Widget = Widget(a: 1, ghost: 2)\n\n    -> running\n        then: print(0)\n")
+               (lower-src "def Widget(a: Int):\n    -> init\n        n : Int => a\n\ndef main:\n    -> init\n        w : Widget => Widget(a: 1, ghost: 2)\n\n    init -> running\n        then: print(0)\n")
                nil
                (catch clojure.lang.ExceptionInfo e e))]
       (is ex "expected exception")
@@ -350,7 +350,7 @@
 
 (deftest def-atom-lowers-to-objc-class
   (testing "def-atom with data:-only → :objc-class with @property ivars + -init defaults"
-    (let [prog (lower-src "def Counter:\n    n: Int = 42\n\n    -> running\n\n    -> end\n\ndef main:\n    c: Counter = Counter()\n\n    -> running\n        then: print(0)\n")
+    (let [prog (lower-src "def Counter(n: Int = 42):\n    -> running\n\n    -> end\n\ndef main:\n    -> init\n        c : Counter => Counter()\n\n    init -> running\n        then: print(0)\n")
           cls  (first (:classes prog))]
       (is (= :objc-class (:node cls)))
       (is (= "Counter" (:name cls)))
@@ -402,14 +402,19 @@
 
 (deftest def-atom-ctor-lowers-to-alloc-init
   (testing "Counter in def-slot position → :objc-init-with (F41 promotes `n: Int = 42` to a ctor param carrying the default)"
-    (let [prog (lower-src "def Counter:\n    n: Int = 42\n\n    -> running\n\n    -> end\n\ndef main:\n    c: Counter = Counter()\n\n    -> running\n        then: print(0)\n")
+    (let [prog (lower-src "def Counter(n: Int = 42):\n    -> running\n\n    -> end\n\ndef main:\n    -> init\n        c : Counter => Counter()\n\n    init -> running\n        then: print(0)\n")
           main-cls (first (filter #(= "CxcMain" (:name %)) (:classes prog)))
           state-body (:body (first (filter #(clojure.string/starts-with?
                                              (:selector %) "cxc_stateInit")
                                            (:methods main-cls))))
+          ;; hickey-cycle-314 Phase C — `c` migrated to `-> init / c : Counter => Counter()`.
+          ;; The main atom now zero-inits `_c` first, then assigns the
+          ;; Counter() ctor call.  Pick the `:objc-init-with` RHS directly
+          ;; rather than taking the first `_c` write.
           ctor (some (fn [stmt]
                        (when (and (= :assign (:node stmt))
-                                  (= "_c" (get-in stmt [:lhs :sym])))
+                                  (= "_c" (get-in stmt [:lhs :sym]))
+                                  (= :objc-init-with (get-in stmt [:rhs :node])))
                          (:rhs stmt)))
                      state-body)]
       (is (= :objc-init-with (:node ctor)))
@@ -418,7 +423,7 @@
 
 (deftest def-atom-triggers-foundation-and-autoreleasepool
   (testing "presence of an ObjC class flips includes to Foundation and wraps main in @autoreleasepool"
-    (let [prog (lower-src "def Counter:\n    n: Int = 42\n\n    -> running\n\n    -> end\n\ndef main:\n    c: Counter = Counter()\n\n    -> running\n        then: print(0)\n")]
+    (let [prog (lower-src "def Counter(n: Int = 42):\n    -> running\n\n    -> end\n\ndef main:\n    -> init\n        c : Counter => Counter()\n\n    init -> running\n        then: print(0)\n")]
       ;; Foundation for ObjC; stdlib for cxc_shutdown() (needed by every
       ;; atom class's transitionToEnd cascade infrastructure).
       (is (some #{"<Foundation/Foundation.h>"} (:includes prog)))
@@ -435,7 +440,7 @@
 
 (deftest wildcard-on-enter-inlined-into-init
   (testing "initial-phase wildcard on-enter → its then:/then: append to :init-body after data defaults"
-    (let [prog (lower-src "def Ticker:\n    n: Int! = 0\n\n    -> incremented\n        then: n => n + 1\n\ndef main:\n    t: Ticker = Ticker()\n\n    -> running\n        then: print(0)\n")
+    (let [prog (lower-src "def Ticker(n: Int! = 0):\n    -> incremented\n        then: n => n + 1\n\ndef main:\n    -> init\n        t : Ticker => Ticker()\n\n    init -> running\n        then: print(0)\n")
           cls   (first (:classes prog))
           ;; State-init runs data defaults then the initial-phase on-enter body.
           ;; Structural setup owns queue + phase = initial constant.
@@ -466,9 +471,10 @@
 (deftest non-initial-wildcard-inlines-into-transitions-that-enter-that-phase
   (testing "`-> dead then: print(0)` inlines into `alive <: die -> dead` branch body (phase change, not self-loop)"
     (let [prog (lower-src "def Enemy:
-    hp: Int = 3
+    -> init
+        hp : Int => 3
 
-    -> alive
+    init -> alive
 
     -> dead
         then: print(0)
@@ -502,7 +508,7 @@ def main:
 
 (deftest atom-emits-transitionToEnd-nilSlot-and-installParent
   (testing "every atom class synthesizes the Step 11 lifecycle methods"
-    (let [prog (lower-src "def Counter:\n    n: Int = 0\n\n    -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(1)\n")
+    (let [prog (lower-src "def Counter:\n    -> init\n        n : Int => 0\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(1)\n")
           cls  (first (:classes prog))
           sels (set (map :selector (:methods cls)))]
       (is (contains? sels "cxc_installParent:inSlot:"))
@@ -512,9 +518,10 @@ def main:
 (deftest transition-with-target-end-calls-transitionToEnd
   (testing "`alive <: die -> end` branch body is `[self transitionToEnd]`"
     (let [prog (lower-src "def Counter:
-    n: Int = 0
+    -> init
+        n : Int => 0
 
-    -> alive
+    init -> alive
 
     alive <: die -> end
 
@@ -531,7 +538,7 @@ def main:
 
 (deftest parent-installs-back-ref-on-nested-slot-child
   (testing "parent's cxc_stateInit calls -cxc_installParent:inSlot: on each nested slot after construction"
-    (let [prog (lower-src "def Cell:\n    n: Int = 0\n\n    -> running\n\n    -> end\n\ndef Container:\n    cell: Cell = Cell()\n\n    -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(1)\n")
+    (let [prog (lower-src "def Cell:\n    -> init\n        n : Int => 0\n\n    init -> running\n\n    -> end\n\ndef Container:\n    -> init\n        cell : Cell => Cell()\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(1)\n")
           container (first (filter #(= "Container" (:name %)) (:classes prog)))
           state (first (filter #(= "cxc_stateInit" (:selector %)) (:methods container)))
           install-msg (second (:body state))]     ; [_cell = Cell(), install-parent-msg]
@@ -541,7 +548,7 @@ def main:
 
 (deftest f31-f35-l4-atom-typed-data-field-becomes-slot
   (testing "F31/F35 Landing 4 — an atom-typed `data:` field with a default (eager Foo() or nil) participates in the slot machinery: parent installs back-ref at ctor time and cascades on -transitionToEnd. Retires the pre-L4 gap where only invented `def slot: Type` nested-atoms received back-refs. Spec-canonical `data:` form now matches (§1.11)."
-    (let [prog (lower-src "def Helper:\n    -> alive\n\ndef X:\n    h: Helper = Helper()\n\n    -> running\n\n    -> end\n\ndef main:\n    x: X = X()\n    -> running\n        then: print(0)\n")
+    (let [prog (lower-src "def Helper:\n    -> alive\n\ndef X:\n    -> init\n        h : Helper => Helper()\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> init\n        x : X => X()\n    init -> running\n        then: print(0)\n")
           x-cls (first (filter #(= "X" (:name %)) (:classes prog)))
           state (first (filter #(= "cxc_stateInit" (:selector %)) (:methods x-cls)))
           install-msg (second (:body state))
@@ -561,7 +568,7 @@ def main:
 
 (deftest f31-f35-l4-nil-default-data-field-cascades-nil-safe
   (testing "F31/F35 Landing 4 × F41 — `h: Helper = nil` collapses into F41 ctor-param sugar, so the init body is just `_h = h;` with no install-parent dispatch. F41 treats nil-default and no-default identically for atom-typed slots because ownership is caller-supplied in both shapes."
-    (let [prog (lower-src "def Helper:\n    -> alive\n\ndef X:\n    h: Helper = nil\n\n    -> running\n\n    -> end\n\ndef main:\n    x: X = X()\n    -> running\n        then: print(0)\n")
+    (let [prog (lower-src "def Helper:\n    -> alive\n\ndef X(h: Helper = nil):\n    -> running\n\n    -> end\n\ndef main:\n    -> init\n        x : X => X()\n    init -> running\n        then: print(0)\n")
           x-cls (first (filter #(= "X" (:name %)) (:classes prog)))
           state (first (filter #(= "cxc_stateInitWithh:" (:selector %))
                                (:methods x-cls)))
@@ -574,7 +581,7 @@ def main:
 
 (deftest f31-f35-l4-f41-synthesized-field-not-a-slot
   (testing "F31/F35 Landing 4 — a no-default atom-typed data field is F41-sugared to a required ctor param (caller-provided reference). Since ownership is ambiguous, it is NOT treated as an owned slot — no back-ref, no cascade. Preserves the caller-supplies-shared-reference semantics."
-    (let [prog (lower-src "def Helper:\n    -> alive\n\ndef X:\n    h: Helper\n\n    -> running\n\n    -> end\n\ndef main:\n    hh: Helper = Helper()\n    x: X = X(h: hh)\n    -> running\n        then: print(0)\n")
+    (let [prog (lower-src "def Helper:\n    -> alive\n\ndef X:\n    h: Helper\n\n    -> running\n\n    -> end\n\ndef main:\n    -> init\n        hh : Helper => Helper()\n        x : X => X(h: hh)\n    init -> running\n        then: print(0)\n")
           x-cls (first (filter #(= "X" (:name %)) (:classes prog)))
           state (first (filter #(and (:selector %)
                                      (str/starts-with? (:selector %) "cxc_stateInit"))
@@ -588,9 +595,10 @@ def main:
 (deftest self-loop-transition-does-not-fire-wildcard
   (testing "`alive <: bump -> alive` targets same phase → wildcard on alive does NOT re-fire (would recurse)"
     (let [prog (lower-src "def Counter:
-    n: Int = 0
+    -> init
+        n : Int => 0
 
-    -> alive
+    init -> alive
         then: print(999)
 
     alive <: bump -> alive
@@ -639,7 +647,7 @@ def main:
 
 (deftest atom-ctor-params-lower-to-init-with
   (testing "def-atom with ctor params → :init-params on class + :objc-init-with at call site"
-    (let [prog (lower-src "def Counter(initial: Int = 0):\n    n: Int = initial\n\ndef main:\n    c: Counter = Counter(initial: 42)\n\n    -> running\n        then: print(0)\n")
+    (let [prog (lower-src "def Counter(initial: Int = 0):\n    -> init\n        n : Int => initial\n\ndef main:\n    -> init\n        c : Counter => Counter(initial: 42)\n\n    init -> running\n        then: print(0)\n")
           cls  (first (filter #(= "Counter" (:name %)) (:classes prog)))
           ;; ctor call is inside main's :init-body — the def-slot form
           ;; lowers to an assign to _c whose rhs is the alloc/init.
@@ -647,9 +655,14 @@ def main:
           state-body (:body (first (filter #(clojure.string/starts-with?
                                              (:selector %) "cxc_stateInit")
                                            (:methods main-cls))))
+          ;; hickey-cycle-314 Phase C — `c` migrated to `-> init / c : Counter => Counter()`.
+          ;; The main atom now zero-inits `_c` first, then assigns the
+          ;; Counter() ctor call.  Pick the `:objc-init-with` RHS directly
+          ;; rather than taking the first `_c` write.
           ctor (some (fn [stmt]
                        (when (and (= :assign (:node stmt))
-                                  (= "_c" (get-in stmt [:lhs :sym])))
+                                  (= "_c" (get-in stmt [:lhs :sym]))
+                                  (= :objc-init-with (get-in stmt [:rhs :node])))
                          (:rhs stmt)))
                      state-body)]
       ;; F15 L2.c.iii.c.δ.2 — :init-params now carry raw :type alongside :c-type.
@@ -674,14 +687,24 @@ def main:
         ;; boundary (Sub-J). Raw ctor-param mirror (2026-09-15) also
         ;; adds an `_initial` ivar so later transition bodies can read
         ;; the value; `initial-state-commit` covers both fields.
+        ;; hickey-cycle-314 Phase C — `n: Int = initial` migrated to
+        ;; `-> init / n : Int => initial`, which emits a zero-init
+        ;; `{present: 0}` for the slot before the explicit init-stage
+        ;; assign.  The staged value of `n` still lands as
+        ;; `{present: 1, value: initial}`.
         (is (= [{:node :assign
                  :lhs  {:node :name :sym "_n"}
+                 :rhs  {:node :struct-lit
+                        :type "_Cxc_Optional_Int64"
+                        :fields [{:name "present" :value {:node :int :value 0}}]}}
+                {:node :assign
+                 :lhs  {:node :name :sym "_initial"}
                  :rhs  {:node :struct-lit
                         :type "_Cxc_Optional_Int64"
                         :fields [{:name "present" :value {:node :int :value 1}}
                                  {:name "value"   :value {:node :name :sym "initial"}}]}}
                 {:node :assign
-                 :lhs  {:node :name :sym "_initial"}
+                 :lhs  {:node :name :sym "_n"}
                  :rhs  {:node :struct-lit
                         :type "_Cxc_Optional_Int64"
                         :fields [{:name "present" :value {:node :int :value 1}}
@@ -700,7 +723,7 @@ def main:
 
 (deftest atom-typed-field-defaults-to-nil-and-lowers-as-pointer
   (testing "F39 L1 — reference-typed atom fields are already nil-allowed (spec §3.6.1) — no `?` needed. `other: Counter = nil` lowers to `Counter *` (ARC strong)."
-    (let [prog (lower-src "def Counter:\n    n: Int = 5\n    other: Counter = nil\n\n    -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(1)\n")
+    (let [prog (lower-src "def Counter(n: Int = 5, other: Counter = nil):\n    -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(1)\n")
           cls  (first (:classes prog))]
       (is (= [{:name "phase"            :c-type "NSString *"       :attrs ["nonatomic" "copy"]}
               {:name "own_queue"        :c-type "dispatch_queue_t" :attrs ["nonatomic" "strong"]}
@@ -722,7 +745,7 @@ def main:
 
 (deftest atom-observable-lowers-to-objc-method
   (testing "F67 L4 — def-atom parametric observable → :objc-method under class :methods (replaces reader methods per Proposal G)."
-    (let [prog (lower-src "def Counter:\n    n: Int! = 10\n\n    bump() :- n + 1\n\n    -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(Counter().bump())\n")
+    (let [prog (lower-src "def Counter:\n    -> init\n        n : Int! => 10\n\n    bump() :- n + 1\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(Counter().bump())\n")
           cls  (first (:classes prog))
           m    (first (filter #(= "bump" (:selector %)) (:methods cls)))]
       (is (= :objc-method (:node m)))
@@ -732,7 +755,7 @@ def main:
 
 (deftest atom-observable-call-lowers-to-objc-msg
   (testing "counter.bump() → :objc-msg with the receiver as :recv and bare selector (observable call site, F67 L4)."
-    (let [prog (lower-src "def Counter:\n    n: Int! = 10\n\n    bump() :- n + 1\n\n    -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(Counter().bump())\n")
+    (let [prog (lower-src "def Counter(n: Int! = 10):\n    bump() :- n + 1\n\n    -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(Counter().bump())\n")
           call (first (main-work-body prog))
           msg  (get-in call [:args 1])]
       (is (= :objc-msg (:node msg)))
@@ -744,7 +767,7 @@ def main:
 
 (deftest atom-observable-multiarg-selector
   (testing "plus(other: Int) → selector `plusWithother:` and matching call (parametric observable selector construction, F67 L2/L4). 2026-09-05 Path 1 slice 8-A: `other: Int` (bare-T primitive param) lifts to `_Cxc_Optional_Int64` envelope C sig; slice 1-wider full lifts the return to envelope, so `print(Counter().plus(5))` routes through `:c-print-optional` and the objc-msg is nested under `:arg` (not `[:args 1]`) with the raw `5` wrapped in `:c-envelope-lit` at the call site."
-    (let [prog (lower-src "def Counter:\n    n: Int! = 10\n\n    plus(other: Int) :- n + other\n\n    -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(Counter().plus(5))\n")
+    (let [prog (lower-src "def Counter:\n    -> init\n        n : Int! => 10\n\n    plus(other: Int) :- n + other\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(Counter().plus(5))\n")
           m    (first (filter #(= "plusWithother:" (:selector %))
                               (:methods (first (filter #(= "Counter" (:name %)) (:classes prog))))))
           call (first (main-work-body prog))
@@ -761,7 +784,7 @@ def main:
 (deftest f40-record-field-default-computed-rejected
   (testing "record V { x: Int = 1 + 1 } — arithmetic expr as default fails"
     (let [ex (try
-               (lower-src "def V:\n    x: Int = 1 + 1\n\ndef main:\n    -> running\n        then: print(V(x: 10).x)\n")
+               (lower-src "def V:\n    x: Int :- 1 + 1\n\ndef main:\n    -> running\n        then: print(V(x: 10).x)\n")
                nil
                (catch clojure.lang.ExceptionInfo e e))]
       (is ex "expected exception")
@@ -771,7 +794,7 @@ def main:
 (deftest f40-record-field-default-call-rejected
   (testing "record V { x: Int = foo() } — call as default fails"
     (let [ex (try
-               (lower-src "def V:\n    x: Int = foo()\n\ndef main:\n    -> running\n        then: print(V(x: 10).x)\n")
+               (lower-src "def V:\n    x: Int :- foo()\n\ndef main:\n    -> running\n        then: print(V(x: 10).x)\n")
                nil
                (catch clojure.lang.ExceptionInfo e e))]
       (is ex "expected exception")
@@ -781,7 +804,7 @@ def main:
 (deftest f40-atom-ctor-default-computed-rejected
   (testing "def Widget(x: Int = 1 + 1) — arithmetic expr as ctor default fails"
     (let [ex (try
-               (lower-src "def Widget(x: Int = 1 + 1):\n    n: Int = x\n\ndef main:\n    -> running\n        then: print(Widget().n)\n")
+               (lower-src "def Widget(x: Int = 1 + 1):\n    -> init\n        n : Int => x\n\ndef main:\n    -> running\n        then: print(Widget().n)\n")
                nil
                (catch clojure.lang.ExceptionInfo e e))]
       (is ex "expected exception")
@@ -801,19 +824,19 @@ def main:
 (deftest f16-l3-enum-case-default-accepted
   (testing "F16 L3 — bare enum-case access `d: Direction = Direction.up` accepted as a compile-time constant default per §3.8.5. `default-expr-const-shape?` reaches into enum-env to verify: target is a bare `:ident` naming an enum, field is one of that enum's bare (payload-less) cases."
     ;; Should not throw.
-    (let [prog (lower-src "def Direction:\n    case up\n    case down\n\ndef Box:\n    d: Direction = Direction.up\n\ndef main:\n    -> running\n        then: print(Box().d)\n")]
+    (let [prog (lower-src "def Direction:\n    case up\n    case down\n\ndef Box:\n    d: Direction :- Direction.up\n\ndef main:\n    -> running\n        then: print(Box().d)\n")]
       (is (some? prog) "compile succeeds"))))
 
 (deftest q10b-enum-payload-case-default-accepted
   (testing "Q10-B relaxation (2026-08-30) — payload-carrying enum-case defaults (`.ok(value: 1)`) are now accepted as compile-time constants when all payload args are themselves compile-time constants. Reversal of the F16 L3 deferral (`f16-l3-enum-payload-case-default-still-rejected`) after spec §4.16.10 relaxed the const-expr definition to cover constructor calls with all-const args, transitively. Enum payload cases are one such shape (parser produces `:call` over `:dot`)."
     ;; Should not throw — Q10-B accepts.
-    (let [prog (lower-src "def Outcome:\n    case ok(value: Int)\n    case failed(reason: Int)\n\ndef Box:\n    o: Outcome = Outcome.ok(value: 1)\n\ndef main:\n    -> running\n        then: print(1)\n")]
+    (let [prog (lower-src "def Outcome:\n    case ok(value: Int)\n    case failed(reason: Int)\n\ndef Box:\n    o: Outcome :- Outcome.ok(value: 1)\n\ndef main:\n    -> running\n        then: print(1)\n")]
       (is (some? prog) "compile succeeds under Q10-B"))))
 
 (deftest q10b-enum-payload-case-default-with-nonconst-arg-still-rejected
   (testing "Q10-B — payload'd enum-case default whose payload arg is NOT a compile-time constant still rejects. `.ok(value: foo())` — the `foo()` call isn't const, so the const-shape check fails."
     (let [ex (try
-               (lower-src "def Outcome:\n    case ok(value: Int)\n\ndef Box:\n    o: Outcome = Outcome.ok(value: foo())\n\ndef main:\n    -> running\n        then: print(1)\n")
+               (lower-src "def Outcome:\n    case ok(value: Int)\n\ndef Box:\n    o: Outcome :- Outcome.ok(value: foo())\n\ndef main:\n    -> running\n        then: print(1)\n")
                nil
                (catch clojure.lang.ExceptionInfo e e))]
       (is ex "expected exception when payload arg is non-const")
@@ -821,18 +844,18 @@ def main:
 
 (deftest q10b-list-literal-default-accepted
   (testing "Q10-B relaxation (2026-08-30) — list literal default `xs: List of Int = [1, 2, 3]` accepted as compile-time constant when all elements are themselves compile-time constants. Persistent-collection semantics (F33) mean the folded value is shared safely across call sites — no mutable-default footgun."
-    (let [prog (lower-src "def Box:\n    xs: List of Int = [1, 2, 3]\n\ndef main:\n    -> running\n        then: print(1)\n")]
+    (let [prog (lower-src "def Box:\n    xs: List of Int :- [1, 2, 3]\n\ndef main:\n    -> running\n        then: print(1)\n")]
       (is (some? prog) "compile succeeds under Q10-B — empty transitive check"))))
 
 (deftest q10b-empty-list-default-accepted
   (testing "Q10-B — empty list literal `[]` accepted (empty-collection const)."
-    (let [prog (lower-src "def Box:\n    xs: List of Int = []\n\ndef main:\n    -> running\n        then: print(1)\n")]
+    (let [prog (lower-src "def Box:\n    xs: List of Int :- []\n\ndef main:\n    -> running\n        then: print(1)\n")]
       (is (some? prog) "compile succeeds under Q10-B"))))
 
 (deftest q10b-list-with-nonconst-element-rejected
   (testing "Q10-B — list-literal default with a non-const element `[1, foo(), 3]` rejects — the const-shape check is transitive; a single non-const element aborts folding."
     (let [ex (try
-               (lower-src "def Box:\n    xs: List of Int = [1, foo(), 3]\n\ndef main:\n    -> running\n        then: print(1)\n")
+               (lower-src "def Box:\n    xs: List of Int :- [1, foo(), 3]\n\ndef main:\n    -> running\n        then: print(1)\n")
                nil
                (catch clojure.lang.ExceptionInfo e e))]
       (is ex "expected exception when list contains non-const element")
@@ -840,7 +863,7 @@ def main:
 
 (deftest f40-neg-literal-default-accepted
   (testing "record V { x: Int = -5 } — unary neg on literal is const"
-    (let [prog (lower-src "def V:\n    x: Int = -5\n\ndef main:\n    -> running\n        then: print(V().x)\n")
+    (let [prog (lower-src "def V:\n    x: Int :- -5\n\ndef main:\n    -> running\n        then: print(V().x)\n")
           call (first (main-work-body prog))
           ctor (get-in call [:arg :target])]
       (is (= :struct-lit (:node ctor)))
@@ -859,7 +882,7 @@ def main:
 
 (deftest f40-atom-observable-accepts-named-args
   (testing "counter.plus(other: 7) — named arg on atom observable resolves (F67 L4 parametric observable arg dispatch). 2026-09-05 Path 1: bare-T Int return + param lift; msg lives under `:arg` of `:c-print-optional`; call-site slice 8-B wraps raw `7` in `:c-envelope-lit`."
-    (let [prog (lower-src "def Counter:\n    n: Int! = 10\n\n    plus(other: Int) :- n + other\n\n    -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(Counter().plus(other: 7))\n")
+    (let [prog (lower-src "def Counter:\n    -> init\n        n : Int! => 10\n\n    plus(other: Int) :- n + other\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(Counter().plus(other: 7))\n")
           call (first (main-work-body prog))
           msg  (:arg call)]
       (is (= "plusWithother:" (:selector msg)))
@@ -868,7 +891,7 @@ def main:
 
 (deftest f40-atom-observable-defaults-fill-when-omitted
   (testing "counter.plus() with other defaulted uses default (F67 L4). 2026-09-05 Path 1: msg lives under `:arg`; default `3` wraps to `:c-envelope-lit`."
-    (let [prog (lower-src "def Counter:\n    n: Int! = 10\n\n    plus(other: Int = 3) :- n + other\n\n    -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(Counter().plus())\n")
+    (let [prog (lower-src "def Counter:\n    -> init\n        n : Int! => 10\n\n    plus(other: Int = 3) :- n + other\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(Counter().plus())\n")
           call (first (main-work-body prog))
           msg  (:arg call)]
       (is (= "plusWithother:" (:selector msg)))
@@ -877,7 +900,7 @@ def main:
 
 (deftest f40-atom-observable-named-out-of-order-reorders
   (testing "counter.plus3(c: 3, a: 1, b: 2) — reordered to decl order (F67 L4 parametric observable). 2026-09-05 Path 1: msg lives under `:arg`; each raw literal wraps to `:c-envelope-lit`, so `:value` on the arg is the envelope-lit node whose inner `:value` is the int-lit node whose `:value` is the number."
-    (let [prog (lower-src "def Counter:\n    n: Int! = 0\n\n    plus3(a: Int, b: Int, c: Int) :- n + a + b + c\n\n    -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(Counter().plus3(c: 3, a: 1, b: 2))\n")
+    (let [prog (lower-src "def Counter:\n    -> init\n        n : Int! => 0\n\n    plus3(a: Int, b: Int, c: Int) :- n + a + b + c\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(Counter().plus3(c: 3, a: 1, b: 2))\n")
           call (first (main-work-body prog))
           msg  (:arg call)
           arg-values (mapv #(get-in % [:value :value]) (:args msg))]
@@ -897,7 +920,7 @@ def main:
 (deftest f40-observable-unknown-named-arg-rejected
   (testing "atom observable with unknown named arg fails (F67 L4)."
     (let [ex (try
-               (lower-src "def Counter:\n    n: Int = 10\n\n    plus(other: Int) :- n + other\n\ndef main:\n    -> running\n        then: print(Counter().plus(bogus: 5))\n")
+               (lower-src "def Counter:\n    n: Int :- 10\n\n    plus(other: Int) :- n + other\n\ndef main:\n    -> running\n        then: print(Counter().plus(bogus: 5))\n")
                nil
                (catch clojure.lang.ExceptionInfo e e))]
       (is ex "expected exception")
@@ -909,7 +932,7 @@ def main:
 
 (deftest f27-emit-renders-gnu-stmt-expr
   (testing "arm-head `|: -10 <= val <= 10` emits a GNU stmt-expr binding val (now via `__cxc_snap._val` under F33 L2.c) once"
-    (let [prog (lower-src "def main:\n    val: Int! = 5\n\n    -> running\n\n    running <: bump -> self\n        |: -10 <= val <= 10\n        then: val => val + 1\n")
+    (let [prog (lower-src "def main:\n    -> init\n        val : Int! => 5\n\n    init -> running\n\n    running <: bump -> self\n        |: -10 <= val <= 10\n        then: val => val + 1\n")
           c-src (emit/emit prog)]
       ;; The interior operand is bound to __cxc_cc_1 via __auto_type.
       ;; F33 L2.c: receive-glyph body reads route through the snapshot.
@@ -960,7 +983,7 @@ def main:
 
 (deftest is-nil-emits-pointer-eq
   (testing "`x is nil` → `x == nil` at emit layer (pointer identity in ObjC)"
-    (let [prog (lower-src "def Counter:\n    raw_other: Counter = nil\n\n    other :- raw_other\n\n    -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(Counter().other is nil)\n")
+    (let [prog (lower-src "def Counter:\n    -> init\n        raw_other : Counter => nil\n\n    other :- raw_other\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(Counter().other is nil)\n")
           call (first (main-work-body prog))
           expr (get-in call [:args 1])]
       (is (= :binop (:node expr)))
@@ -1088,14 +1111,19 @@ def main:
 
 (deftest atom-ctor-params-default-fills-when-omitted
   (testing "Counter() with no args uses ctor-param defaults"
-    (let [prog (lower-src "def Counter(initial: Int = 5):\n    n: Int = initial\n\ndef main:\n    c: Counter = Counter()\n\n    -> running\n        then: print(0)\n")
+    (let [prog (lower-src "def Counter(initial: Int = 5):\n    -> init\n        n : Int => initial\n\ndef main:\n    -> init\n        c : Counter => Counter()\n\n    init -> running\n        then: print(0)\n")
           main-cls (first (filter #(= "CxcMain" (:name %)) (:classes prog)))
           state-body (:body (first (filter #(clojure.string/starts-with?
                                              (:selector %) "cxc_stateInit")
                                            (:methods main-cls))))
+          ;; hickey-cycle-314 Phase C — `c` migrated to `-> init / c : Counter => Counter()`.
+          ;; The main atom now zero-inits `_c` first, then assigns the
+          ;; Counter() ctor call.  Pick the `:objc-init-with` RHS directly
+          ;; rather than taking the first `_c` write.
           ctor (some (fn [stmt]
                        (when (and (= :assign (:node stmt))
-                                  (= "_c" (get-in stmt [:lhs :sym])))
+                                  (= "_c" (get-in stmt [:lhs :sym]))
+                                  (= :objc-init-with (get-in stmt [:rhs :node])))
                          (:rhs stmt)))
                      state-body)]
       (is (= :objc-init-with (:node ctor)))
@@ -1117,9 +1145,7 @@ def main:
 
 (deftest message-triggered-transition-lowers-to-objc-method
   (testing "`alive <: bump -> alive then: n => n + 1` → :objc-method with one transition-branch"
-    (let [prog (lower-src "def Counter:
-    n: Int! = 0
-
+    (let [prog (lower-src "def Counter(n: Int! = 0):
     -> alive
 
     alive <: bump -> alive
@@ -1190,9 +1216,10 @@ def main:
 (deftest message-triggered-transition-with-phase-change-emits-phase-assign
   (testing "`alive <: die -> dead` sets _phase to kA_phase_dead inside the branch body"
     (let [prog (lower-src "def Enemy:
-    hp: Int = 3
+    -> init
+        hp : Int => 3
 
-    -> alive
+    init -> alive
 
     alive <: die -> dead
         then: print(0)
@@ -1224,9 +1251,10 @@ def main:
 (deftest multiple-transitions-same-selector-different-phases-group-into-one-method
   (testing "`alive <: die` and `dying <: die` share selector `die` → one method, two branches in source order"
     (let [prog (lower-src "def Enemy:
-    hp: Int = 3
+    -> init
+        hp : Int => 3
 
-    -> alive
+    init -> alive
 
     alive <: die -> dying
         then: hp => 0
@@ -1246,9 +1274,10 @@ def main:
 (deftest arm-propositions-and-fold-into-single-branch-guard
   (testing "multiple arm-head `|:` propositions AND together on the branch"
     (let [prog (lower-src "def Enemy:
-    hp: Int! = 10
+    -> init
+        hp : Int! => 10
 
-    -> alive
+    init -> alive
 
     alive <: take_damage -> alive
         |: hp > 0
@@ -1272,10 +1301,11 @@ def main:
     -> running
 
 def main:
-    s: Sidekick = Sidekick()
-    n: Int = 0
+    -> init
+        s : Sidekick => Sidekick()
+        n : Int => 0
 
-    -> running
+    init -> running
 
     running <: bump -> self
         then: n => n + 1
@@ -1358,10 +1388,11 @@ def main:
 (deftest width-variants-preserve-c-type-across-observable-return
   (testing "Phase D F36a Landing 1b — width variants (`[:int 32]`/`[:uint 8]`/`[:float 32]`) carry their C type in metadata so `type-kw->c-type` picks the correct width for observable return types. Prior to 1b, all integer widths collapsed to `int64_t` at observable boundary regardless of the source width."
     (let [prog (lower-src "def Counter:
-    n: UInt8! = 0
+    -> init
+        n : UInt8! => 0
     small_next :- n
 
-    -> running
+    init -> running
 
     -> end
 
@@ -1435,8 +1466,7 @@ def main:
   (testing "Phase D F49 Landing A — invariant enforcement runs on the SOURCE VALUE (ctor param or default expression) before any narrowing store can truncate. Pre-store check statements are prepended to cxc_stateInit body so the abort fires before `_field = <source>;`. Distinguishing label (`at construction (source value violates)`) points diagnostic at pre-store site.
 
   Unblocks F36 Landing 2a (picker) — narrowed storage (e.g. `Age.value` as `uint8_t` when invariant is `0 <= value <= 150`) cannot silently accept `Age(value: 300)` (which would store 44 = 300 & 0xff and then pass a post-store check on 44)."
-    (let [prog (lower-src "def Bounded:
-    v: Int = 42
+    (let [prog (lower-src "def Bounded(v: Int = 42):
     |: 0 <= v
     |: v <= 150
 
@@ -1481,10 +1511,9 @@ def main:
 (deftest l2b-typed-proposition-failure-value-reaches-f49-emission
   (testing "L2b — normalized typed propositions retain and lower their error constructor on both post-store and pre-store F49 checks; emit constructs that value only inside the failure branch before the existing abort."
     (let [prog (lower-src "def OutOfRange:
-    value: Int = 0
+    value: Int :- 0
 
-def Gauge:
-    value: Int = 5
+def Gauge(value: Int = 5):
     |: value <= 10 as OutOfRange(value: value)
 
     -> running
@@ -1542,11 +1571,12 @@ def main:
 (deftest pre-destruction-invariant-check-runs-before-resource-clear-and-cascade
   (testing "Phase D F49 Landing D — spec §3.4.2 requires invariants to hold BEFORE destruction. Prior to Landing D, `checkInvariants` fired last in transitionToEnd (after resource clear + child cascade + parent notify) — a failure at that site named a state the atom was no longer in. Landing D reorders: user on-end `do:` (may fix up state) → invariant check → resource clear → cascade → notify parent → (main: shutdown)."
     (let [prog (lower-src "def Bounded:
-    v: Int = 42
+    -> init
+        v : Int => 42
     |: 0 <= v
     |: v <= 150
 
-    -> running
+    init -> running
 
     -> end
 
@@ -1588,9 +1618,10 @@ def main:
     -> end
 
 def Bounded:
-    h: Helper = Helper(n: 1)
+    -> init
+        h : Helper => Helper(n: 1)
 
-    -> running
+    init -> running
 
     -> end
 
@@ -1622,13 +1653,14 @@ def main:
 (deftest user-observable-body-wrapped-with-entry-exit-invariant-checks
   (testing "Phase D F49 Landing C — spec §3.4.2 requires invariants to hold before/after each observable read. Observable bodies wrap with `[self checkInvariants]` calls at entry and exit; return synthesized around the observable expression body. Post F67 L4: observables are the reader surface (methods retire)."
     (let [prog (lower-src "def Bounded:
-    v: Int = 42
+    -> init
+        v : Int => 42
     |: 0 <= v
     |: v <= 150
 
     noop() :- v
 
-    -> running
+    init -> running
 
     -> end
 
@@ -1666,53 +1698,59 @@ def main:
 
   Safety hinges on F49 Landing A's pre-store check running on the wide ctor param / default before the narrowing assignment. Without F49 A this would be a silent-corruption path."
     (let [prog (lower-src "def Age:
-    value: Int = 42
+    -> init
+        value : Int => 42
     |: 0 <= value
     |: value <= 150
 
-    -> running
+    init -> running
 
     -> end
 
 def Port:
-    value: Int = 8080
+    -> init
+        value : Int => 8080
     |: 1 <= value
     |: value <= 65535
 
-    -> running
+    init -> running
 
     -> end
 
 def Temp:
-    value: Int = 0
+    -> init
+        value : Int => 0
     |: -128 <= value
     |: value <= 127
 
-    -> running
+    init -> running
 
     -> end
 
 def Signed16:
-    value: Int = 0
+    -> init
+        value : Int => 0
     |: -1000 <= value
     |: value <= 1000
 
-    -> running
+    init -> running
 
     -> end
 
 def OneBound:
-    value: Int = 5
+    -> init
+        value : Int => 5
     |: value >= 0
 
-    -> running
+    init -> running
 
     -> end
 
 def Unbounded:
-    value: Int = 0
+    -> init
+        value : Int => 0
 
-    -> running
+    init -> running
 
     -> end
 
@@ -1736,8 +1774,7 @@ def main:
 
 (deftest picker-narrowed-field-still-fires-pre-store-invariant-check
   (testing "Phase D F36 Landing 2a × F49 Landing A — a picker-narrowed field's pre-store invariant check still fires on the WIDE source value before the narrowing store. This is the correctness contract that made Landing 2a safe to ship."
-    (let [prog (lower-src "def Age:
-    value: Int = 42
+    (let [prog (lower-src "def Age(value: Int = 42):
     |: 0 <= value
     |: value <= 150
 
@@ -1798,9 +1835,10 @@ def Container:
     -> end
 
 def main:
-    a: Age = Age(value: 42)
+    -> init
+        a : Age => Age(value: 42)
 
-    -> running
+    init -> running
         then: print(0)
 ")
           age-cls  (first (filter #(= "Age" (:name %)) (:classes prog)))
@@ -1832,9 +1870,10 @@ def main:
     -> end
 
 def main:
-    a: Age = Age(value: 42)
+    -> init
+        a : Age => Age(value: 42)
 
-    -> running
+    init -> running
         then: print(0)
 ")
           cls (first (filter #(= "Age" (:name %)) (:classes prog)))
@@ -2533,17 +2572,19 @@ def main:
 (deftest f67-l3-wildcard-handler-transition-lowers-as-method
   (testing "F67 L3: `* <: name(args) -> self then: ...` (the handler-collapse form that subsumes the retired F14 `-> handler(args):` sugar) lowers as a void ObjC method on the atom's class. Same semantics as spec §1265/§2160 handler-decl; different surface syntax."
     (let [prog (lower-src "def A:
-    n: Int = 0
+    -> init
+        n : Int => 0
 
-    -> running
+    init -> running
 
     * <: tick(msg: Int) -> self
         then: return n
 
 def main:
-    a: A = A()
+    -> init
+        a : A => A()
 
-    -> running
+    init -> running
 ")
           a-cls (first (filter #(= "A" (:name %)) (:classes prog)))
           tick  (first (filter #(and (= :objc-method (:node %))
@@ -2555,17 +2596,19 @@ def main:
 (deftest f67-l3-zero-arg-wildcard-handler-lowers
   (testing "F67 L3: zero-arg `* <: tick() -> self then: ...` lowers with a plain selector (no colon) and no user params."
     (let [prog (lower-src "def A:
-    n: Int = 0
+    -> init
+        n : Int => 0
 
-    -> running
+    init -> running
 
     * <: tick() -> self
         then: return n
 
 def main:
-    a: A = A()
+    -> init
+        a : A => A()
 
-    -> running
+    init -> running
 ")
           a-cls (first (filter #(= "A" (:name %)) (:classes prog)))
           tick  (first (filter #(and (= :objc-method (:node %))
@@ -2620,7 +2663,8 @@ def main:
 (deftest l10-b-wildcard-arm-with-concrete-overlap-routes-to-transition
   (testing "L10.b (2026-08-25) — when `* <: msg(args) -> self` shares its message name with a concrete-source arm, the wildcard arm is reclassified as a phase-wildcard transition (routed through the transition dispatch method) instead of a separate handler method. Concrete arms fire first in their phase; the wildcard fires in any other phase. First-match order is concrete-then-wildcard."
     (let [lowered (lower-src "def Counter:
-    n: Int! = 0
+    -> init
+        n : Int! => 0
 
     alive <: bump(x: Int) -> alive
         then: n => n + x
@@ -2629,8 +2673,9 @@ def main:
         then: n => n
 
 def main:
-    c: Counter = Counter()
-    -> running
+    -> init
+        c : Counter => Counter()
+    init -> running
         then: |> c.bump(x: 1)
 ")
           counter-cls (first (filter #(= "Counter" (:name %)) (:classes lowered)))
@@ -2654,16 +2699,18 @@ def main:
 (deftest l13-coverage-tail-abort-emitted-when-all-arms-guarded
   (testing "L13 (2026-08-25) — when every arm in a phase carries a `|:` guard, lower emits a tail-abort branch after the guarded ones. Replaces the silent-drop behavior inherited from retired `when:` guards; fires a runtime coverage-abort if no guard held."
     (let [lowered (lower-src "def Counter:
-    n: Int! = 0
-    max: Int! = 3
+    -> init
+        n : Int! => 0
+        max : Int! => 3
 
     alive <: bump -> alive
         |: n < max
         then: n => n + 1
 
 def main:
-    c: Counter = Counter()
-    -> running
+    -> init
+        c : Counter => Counter()
+    init -> running
         then: |> c.bump()
 ")
           counter-cls (first (filter #(= "Counter" (:name %)) (:classes lowered)))
@@ -2677,8 +2724,9 @@ def main:
 (deftest l13-coverage-tail-abort-skipped-when-unguarded-fallback
   (testing "L13 — a phase that has at least one unguarded arm needs no tail-abort; the unguarded arm is the coverage fallback (fires when phase matches and no earlier guard held)."
     (let [lowered (lower-src "def Counter:
-    n: Int! = 0
-    max: Int! = 3
+    -> init
+        n : Int! => 0
+        max : Int! => 3
 
     alive <: bump -> alive
         |: n < max
@@ -2688,8 +2736,9 @@ def main:
         then: n => n
 
 def main:
-    c: Counter = Counter()
-    -> running
+    -> init
+        c : Counter => Counter()
+    init -> running
         then: |> c.bump()
 ")
           counter-cls (first (filter #(= "Counter" (:name %)) (:classes lowered)))
@@ -2734,8 +2783,9 @@ def main:
   (testing "L11 (2026-08-25) — `collect-companion-shapes` synthesizes `<msg>_failed(reason:)` for every message-triggered public transition. Bare `|:` contributes `:invariant-violation` to the reason-type union; `|: as ErrorType(...)` contributes a `:typed` entry with the type name. Runtime delivery is deferred to L12; L11 lands metadata only."
     (let [txns (atom-transitions
                 "def A:
-    n: Int! = 0
-    max: Int! = 3
+    -> init
+        n : Int! => 0
+        max : Int! => 3
 
     alive <: bump -> alive
         |: n < max
@@ -2754,8 +2804,9 @@ def main:
   (testing "L11 — a `|: as OutOfRange(...)` clause on the target's transition contributes a typed reason entry (kind :typed, type-name from the AST) to the companion's reason-type union."
     (let [txns (atom-transitions
                 "def A:
-    n: Int! = 0
-    max: Int! = 3
+    -> init
+        n : Int! => 0
+        max : Int! => 3
 
     alive <: bump -> alive
         |: n < max as OutOfRange(field: \"n\")
@@ -2772,7 +2823,8 @@ def main:
   (testing "L11 — an atom with multiple message transitions contributes each transition's `|:` reasons to that message's companion; distinct bare + typed reasons appear as separate entries in the union."
     (let [txns (atom-transitions
                 "def A:
-    n: Int! = 0
+    -> init
+        n : Int! => 0
 
     alive <: bump -> alive
         |: n < 10
@@ -2793,16 +2845,18 @@ def main:
   (testing "L11 — the companion-index synthesized by env-build is threaded onto each atom's env entry as `:companion-index`, mirroring `:message-index`. Downstream (L12) reads this to wire runtime delivery."
     (let [prog ((requiring-resolve 'cxc.resolve/ensure-references-enriched)
                  (p/parse "def A:
-    n: Int! = 0
-    max: Int! = 3
+    -> init
+        n : Int! => 0
+        max : Int! => 3
 
     alive <: bump -> alive
         |: n < max
         then: n => n + 1
 
 def main:
-    a: A = A()
-    -> running
+    -> init
+        a : A => A()
+    init -> running
 "))
           env (#'cxc.lower/build-atom-env prog {}
                 (cxc.env/module-map-from-attribution
@@ -2835,22 +2889,25 @@ def main:
 (deftest l12b-companion-receive-arm-valid-lowers-cleanly
   (testing "L12b (2026-08-26) — a sender-side receive-arm on a valid companion (`<msg>_failed(reason: T)`) triggers demand-driven augmentation of the target's stream-index/order/payload-index, so lowering succeeds and the target atom gains a companion emit method (`cxc_emit_<msg>_failed:`). Runtime delivery from `|:`-failure path is L12c; the scaffolding lands here as guarded dead code."
     (let [lowered (lower-src "def Player:
-    hp: Int! = 100
+    -> init
+        hp : Int! => 100
 
     alive <: take_damage(amount: Int) -> alive
         |: amount > 0
         then: hp => hp - amount
 
 def Logger:
-    player: Player = Player()
-    n: Int! = 0
+    -> init
+        player : Player => Player()
+        n : Int! => 0
 
     * <: player.take_damage_failed(reason:) -> self
         then: n => n + 1
 
 def main:
-    l: Logger = Logger()
-    -> running
+    -> init
+        l : Logger => Logger()
+    init -> running
 ")
           player-cls (first (filter #(= "Player" (:name %)) (:classes lowered)))
           methods    (:methods player-cls)
@@ -2886,22 +2943,25 @@ def main:
 (deftest l12c-end-catch-wrap-emits-companion-dispatch
   (testing "L12c (2026-08-26) — the `:end-catch-wrap` around every transition branch body includes runtime companion dispatch (`respondsToSelector:` + `objc_msgSend` on `cxc_emit_<msg>_failedWithreason:`). Silent-by-default: if no subscriber demand-drove the companion emit method into existence (per L12b), the branch is a no-op. Track A/5 (2026-08-26) flipped the reason payload from a nil placeholder to `e.userInfo[@\"reason\"]` — Track A/4 boxes typed `|:` failures into `_Cxc_R_<T>` and throws with userInfo, and this catch fans the box out through the companion. hickey-cycle-278 (2026-11-21) moved the selector from a runtime `_cmd`-split reconstruction to a lower-time @selector literal."
     (let [emitted (emit/emit (lower-src "def Player:
-    hp: Int! = 100
+    -> init
+        hp : Int! => 100
 
     alive <: take_damage(amount: Int) -> alive
         |: amount > 0
         then: hp => hp - amount
 
 def Logger:
-    player: Player = Player()
-    n: Int! = 0
+    -> init
+        player : Player => Player()
+        n : Int! => 0
 
     * <: player.take_damage_failed(reason:) -> self
         then: n => n + 1
 
 def main:
-    l: Logger = Logger()
-    -> running
+    -> init
+        l : Logger => Logger()
+    init -> running
 "))]
       (is (str/includes? emitted "@selector(cxc_emit_take_damage_failedWithreason:)")
           "@selector literal names the exact companion at lower time, no _cmd split")
@@ -2915,22 +2975,25 @@ def main:
 (deftest hickey-cycle-276-end-catch-wrap-isolates-notification-throw
   (testing "hickey-cycle-276 (2026-11-21) — round 2 finding #9. Pre-cycle, the `:end-catch-wrap` catch body ran log + reason + companion dispatch + transitionToEnd + @throw as one fallible sequence; if the companion emit threw during failure notification (plugin bug, subscriber raising from its handler), both `transitionToEnd` and the re-throw silently got skipped — the atom stayed in its old phase AND the sync-send caller never saw the failure. Teardown and original-cause propagation are mandatory; notification is best-effort. The emit now wraps the companion call in its own inner @try/@catch so a secondary throw is logged and swallowed while teardown + bare @throw rethrow still fire. Bare `@throw` inside the outer catch rethrows the original `e` (ObjC semantics), not the inner notification exception."
     (let [emitted (emit/emit (lower-src "def Player:
-    hp: Int! = 100
+    -> init
+        hp : Int! => 100
 
     alive <: take_damage(amount: Int) -> alive
         |: amount > 0
         then: hp => hp - amount
 
 def Logger:
-    player: Player = Player()
-    n: Int! = 0
+    -> init
+        player : Player => Player()
+        n : Int! => 0
 
     * <: player.take_damage_failed(reason:) -> self
         then: n => n + 1
 
 def main:
-    l: Logger = Logger()
-    -> running
+    -> init
+        l : Logger => Logger()
+    init -> running
 "))]
       (is (str/includes? emitted "__cxc_notify_e")
           "inner @catch binds a distinct name so the outer catch's `e` stays bound for the bare @throw")
@@ -2998,7 +3061,7 @@ def main:
 
 (deftest track-a8-end-to-end-typed-reason-class-invariant-catch-fan-dispatch-bind
   (testing "Track A/8 (2026-08-26) — full typed-reason pipeline end-to-end. Target atom declares a class-level `|: cond as MyError(msg: String)` invariant that fires on post-transition state; a companion subscriber dispatches on the id-typed reason via `<: reason: <: MyError(msg: let m): body`. The emitted C stitches together every landed track:\n     - A/2.a: `_Cxc_R_MyError` wrapper class exists\n     - A/4: post-store invariant check boxes + throws NSException with userInfo[@\"reason\"]\n     - A/5: L12c catch fans e.userInfo[@\"reason\"] through cxc_emit_<msg>_failedWithreason:\n     - A/2.b: subscriber emits `isKindOfClass:[_Cxc_R_MyError class]` and reads `((_Cxc_R_MyError *)_cxc_scrut)->value.msg`\n     - A/2.c: exhaustiveness with typed-only reason universe → no wildcard needed\n     - A/6: Uncaught wrapper still emitted for non-typed catches\n\n   Uses class-level `|:` (not arm-head) because arm-head typed reasons\n   are silent-dropped in transition lowering today (pre-existing gap;\n   the class-level path is the wired A/4 surface)."
-    (let [emitted (emit/emit (lower-src+prelude "def MyError:\n    msg: String\n\ndef Player:\n    hp: Int! = 100\n    |: hp >= 0 as MyError(msg: \"negative-hp\")\n\n    alive <: take_damage(amount: Int) -> alive\n        then: hp => hp - amount\n\ndef Logger:\n    player: Player = Player()\n    n: Int! = 0\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: MyError(msg: let m): print(m)\n\ndef main:\n    l: Logger = Logger()\n    -> running\n"))]
+    (let [emitted (emit/emit (lower-src+prelude "def MyError:\n    msg: String\n\ndef Player:\n    -> init\n        hp : Int! => 100\n    |: hp >= 0 as MyError(msg: \"negative-hp\")\n\n    alive <: take_damage(amount: Int) -> alive\n        then: hp => hp - amount\n\ndef Logger:\n    -> init\n        player : Player => Player()\n        n : Int! => 0\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: MyError(msg: let m): print(m)\n\ndef main:\n    -> init\n        l : Logger => Logger()\n    init -> running\n"))]
       ;; A/2.a: wrapper class exists for MyError (and Uncaught for A/6).
       (is (str/includes? emitted "@interface _Cxc_R_MyError : NSObject { @public MyError value; } @end")
           "A/2.a: MyError wrapper class synthesized")
@@ -3027,7 +3090,7 @@ def main:
 
 (deftest track-a8-typed-reason-with-multi-record-universe-and-uncaught-arm
   (testing "Track A/8 (2026-08-26) — multi-typed-reason universe: target atom has two class-level `|:` invariants (declaring MyError and OtherErr as reason records). Subscriber covers both plus an Uncaught arm for exception bubble-ups. Pins that: (a) both reason wrappers synthesize, (b) both throw sites box the correct wrapper, (c) subscriber's three-arm dispatch satisfies A/2.c exhaustiveness without a wildcard."
-    (let [emitted (emit/emit (lower-src+prelude "def MyError:\n    msg: String\n\ndef OtherErr:\n    code: Int\n\ndef Player:\n    hp: Int! = 100\n    tag: Int! = 0\n    |: hp >= 0 as MyError(msg: \"neg\")\n    |: tag >= 0 as OtherErr(code: 42)\n\n    alive <: take_damage(amount: Int) -> alive\n        then: hp => hp - amount\n\ndef Logger:\n    player: Player = Player()\n    n: Int! = 0\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: MyError(msg: let m): print(m)\n                <: OtherErr(code: let c): print(c)\n                <: Uncaught(msg: let u): print(u)\n\ndef main:\n    l: Logger = Logger()\n    -> running\n"))]
+    (let [emitted (emit/emit (lower-src+prelude "def MyError:\n    msg: String\n\ndef OtherErr:\n    code: Int\n\ndef Player:\n    -> init\n        hp : Int! => 100\n        tag : Int! => 0\n    |: hp >= 0 as MyError(msg: \"neg\")\n    |: tag >= 0 as OtherErr(code: 42)\n\n    alive <: take_damage(amount: Int) -> alive\n        then: hp => hp - amount\n\ndef Logger:\n    -> init\n        player : Player => Player()\n        n : Int! => 0\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: MyError(msg: let m): print(m)\n                <: OtherErr(code: let c): print(c)\n                <: Uncaught(msg: let u): print(u)\n\ndef main:\n    -> init\n        l : Logger => Logger()\n    init -> running\n"))]
       (is (str/includes? emitted "@interface _Cxc_R_MyError")
           "MyError wrapper class present")
       (is (str/includes? emitted "@interface _Cxc_R_OtherErr")
@@ -3059,29 +3122,32 @@ def main:
 
 (deftest track-a7-reason-record-valid-lowers-cleanly
   (testing "Track A/7 (2026-08-26) — a valid `|: ... as <Record>(<fields>)` clause referencing a def'd record lowers cleanly. Positive-path pin so the A/7 validator doesn't over-reject."
-    (let [lowered (lower-src "def OutOfRange:\n    value: Int\n\ndef A:\n    hp: Int = 100\n    |: hp > 0 as OutOfRange(value: hp)\n    -> ready\n\ndef main:\n    a: A = A()\n    -> running\n")]
+    (let [lowered (lower-src "def OutOfRange:\n    value: Int\n\ndef A:\n    -> init\n        hp : Int => 100\n    |: hp > 0 as OutOfRange(value: hp)\n    init -> ready\n\ndef main:\n    -> init\n        a : A => A()\n    init -> running\n")]
       (is (some? lowered)
           "valid reason record lowers under A/7 validation"))))
 
 (deftest track-a1-bareword-reason-payload-parses-and-lowers
   (testing "Track A/1 (2026-08-26) — bareword `reason:` at receive-payload position (no declared type) is accepted by the parser and lowers cleanly. The existing `Any`-fallback in `augment-atom-env-with-companions` produces an id-typed reason at the wire, so the subscriber body can dispatch on it via a generic `<:` case-pattern block. Retirement of the typed `reason: T` slot is Track A/3."
     (let [lowered (lower-src "def Player:
-    hp: Int! = 100
+    -> init
+        hp : Int! => 100
 
     alive <: take_damage(amount: Int) -> alive
         |: amount > 0
         then: hp => hp - amount
 
 def Logger:
-    player: Player = Player()
-    n: Int! = 0
+    -> init
+        player : Player => Player()
+        n : Int! => 0
 
     * <: player.take_damage_failed(reason:) -> self
         then: n => n + 1
 
 def main:
-    l: Logger = Logger()
-    -> running
+    -> init
+        l : Logger => Logger()
+    init -> running
 ")
           player-cls (first (filter #(= "Player" (:name %)) (:classes lowered)))
           selectors  (mapv :selector (:methods player-cls))]
@@ -3092,15 +3158,17 @@ def main:
 (deftest track-a2b-bareword-reason-case-pattern-block-with-wildcard-lowers
   (testing "Track A/2.b (2026-08-26) — the receiver-side composition (bareword reason payload + `<:` dispatch on the id-typed reason binding + wildcard tail) lowers cleanly to a `[reason isKindOfClass:...]`-style branch chain. Wildcard tail satisfies the F69 L4c4 open-type exhaustiveness rule for id-typed scrutinees; companion-reason closure via `:companion-index :reason-types` ∪ Uncaught is Track A/2.c. Pins the earlier A/1 test's follow-on: what was guarded dead code with an L4b diagnostic now compiles end-to-end."
     (let [lowered (lower-src "def Player:
-    hp: Int! = 100
+    -> init
+        hp : Int! => 100
 
     alive <: take_damage(amount: Int) -> alive
         |: amount > 0
         then: hp => hp - amount
 
 def Logger:
-    player: Player = Player()
-    n: Int! = 0
+    -> init
+        player : Player => Player()
+        n : Int! => 0
 
     * <: player.take_damage_failed(reason:) -> self
         then:
@@ -3108,15 +3176,16 @@ def Logger:
                 <: *: print(1)
 
 def main:
-    l: Logger = Logger()
-    -> running
+    -> init
+        l : Logger => Logger()
+    init -> running
 ")]
       (is (some? lowered)
           "wildcard-tail dispatch on id-typed reason lowers cleanly under A/2.b"))))
 
 (deftest track-a2b-record-pattern-dispatch-emits-iskindofclass-check
   (testing "Track A/2.b (2026-08-26) — a `<:` case-pattern arm whose pattern is a record name and whose scrutinee is id-typed emits an `[scrut isKindOfClass:[_Cxc_R_<Record> class]]` check. The wildcard tail satisfies open-type exhaustiveness. This is the receiver-side surface for companion reason dispatch; the wrapper class comes from Track A/2.a, the id-typed scrutinee gate from this landing."
-    (let [emitted (emit/emit (lower-src "def MyError:\n    msg: String\n\ndef Player:\n    hp: Int! = 100\n\n    alive <: take_damage(amount: Int) -> alive\n        |: amount > 0\n        then: hp => hp - amount\n\ndef Logger:\n    player: Player = Player()\n    n: Int! = 0\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: MyError: print(1)\n                <: *: print(2)\n\ndef main:\n    l: Logger = Logger()\n    -> running\n"))]
+    (let [emitted (emit/emit (lower-src "def MyError:\n    msg: String\n\ndef Player:\n    -> init\n        hp : Int! => 100\n\n    alive <: take_damage(amount: Int) -> alive\n        |: amount > 0\n        then: hp => hp - amount\n\ndef Logger:\n    -> init\n        player : Player => Player()\n        n : Int! => 0\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: MyError: print(1)\n                <: *: print(2)\n\ndef main:\n    -> init\n        l : Logger => Logger()\n    init -> running\n"))]
       (is (str/includes? emitted "isKindOfClass:[_Cxc_R_MyError class]")
           "record pattern lowers to isKindOfClass: against the wrapper class")
       (is (str/includes? emitted "_Cxc_R_MyError")
@@ -3124,7 +3193,7 @@ def main:
 
 (deftest track-a2b-record-pattern-payload-binding-destructures-via-value-ivar
   (testing "Track A/2.b (2026-08-26) — a case pattern with named-payload bindings on a record pattern (id-typed scrutinee) initializes each binding from `((_Cxc_R_<T> *)tmp)->value.<field>`. Field type is looked up from the record's declared field list; positional bindings and unknown fields fail with the shared F16 L1 diagnostics."
-    (let [emitted (emit/emit (lower-src "def MyError:\n    msg: String\n    code: Int\n\ndef Player:\n    hp: Int! = 100\n\n    alive <: take_damage(amount: Int) -> alive\n        |: amount > 0\n        then: hp => hp - amount\n\ndef Logger:\n    player: Player = Player()\n    n: Int! = 0\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: MyError(msg: let m, code: let c): print(m)\n                <: *: print(9)\n\ndef main:\n    l: Logger = Logger()\n    -> running\n"))]
+    (let [emitted (emit/emit (lower-src "def MyError:\n    msg: String\n    code: Int\n\ndef Player:\n    -> init\n        hp : Int! => 100\n\n    alive <: take_damage(amount: Int) -> alive\n        |: amount > 0\n        then: hp => hp - amount\n\ndef Logger:\n    -> init\n        player : Player => Player()\n        n : Int! => 0\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: MyError(msg: let m, code: let c): print(m)\n                <: *: print(9)\n\ndef main:\n    -> init\n        l : Logger => Logger()\n    init -> running\n"))]
       (is (str/includes? emitted "((_Cxc_R_MyError *)_cxc_scrut)->value.msg")
           "String field binding reads from the boxed struct's msg field")
       (is (str/includes? emitted "((_Cxc_R_MyError *)_cxc_scrut)->value.code")
@@ -3140,13 +3209,13 @@ def main:
 
 (deftest track-a6-bare-invariant-does-not-force-arm-on-subscriber
   (testing "Track A/6 (2026-08-26) — bare `|:` clauses (invariant violations, no `as T`) still hard-abort at runtime; they never fire the companion. Cocoa exceptions from then:/do: bodies get boxed as `Uncaught` on the L12c catch side and fan through, but the subscriber can silently drop them (id-typed dispatch is nil-safe / arm-chain no-ops for unhandled kinds). So a target atom with a bare `|:` doesn't force the subscriber to add an Uncaught arm — Uncaught handling is opt-in. This test pins that under A/6 the subscriber pattern from the pre-A/6 diagnostic case now lowers cleanly."
-    (let [lowered (lower-src "def MyError:\n    msg: String\n\ndef Player:\n    hp: Int! = 100\n\n    alive <: take_damage(amount: Int) -> alive\n        |: amount > 0\n        then: hp => hp - amount\n\ndef Logger:\n    player: Player = Player()\n    n: Int! = 0\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: MyError: print(1)\n\ndef main:\n    l: Logger = Logger()\n    -> running\n")]
+    (let [lowered (lower-src "def MyError:\n    msg: String\n\ndef Player:\n    -> init\n        hp : Int! => 100\n\n    alive <: take_damage(amount: Int) -> alive\n        |: amount > 0\n        then: hp => hp - amount\n\ndef Logger:\n    -> init\n        player : Player => Player()\n        n : Int! => 0\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: MyError: print(1)\n\ndef main:\n    -> init\n        l : Logger => Logger()\n    init -> running\n")]
       (is (some? lowered)
           "bare-invariant-only target + no Uncaught arm on subscriber → lowers cleanly under A/6"))))
 
 (deftest track-a6-uncaught-prelude-record-and-wrapper-class-synthesized
   (testing "Track A/6 (2026-08-26) — the prelude ships an `Uncaught(msg: String)` record via `resources/prelude/shared/system.cxc`. It renames to `_Cxc_Uncaught` internally, and the reason-box synthesis (Track A/2.a) picks it up automatically as `_Cxc_R__Cxc_Uncaught`. Emitted whenever the full atom pipeline runs (any program with a def-atom); F30 minimal-main mode short-circuits before reason-boxes and doesn't include it."
-    (let [emitted (emit/emit (lower-src "def A:\n    -> ready\n\ndef main:\n    a: A = A()\n    -> running\n"))]
+    (let [emitted (emit/emit (lower-src "def A:\n    -> ready\n\ndef main:\n    -> init\n        a : A => A()\n    init -> running\n"))]
       (is (str/includes? emitted "@interface _Cxc_R__Cxc_Uncaught : NSObject")
           "Uncaught's reason-box wrapper class emitted under the full atom pipeline")
       (is (str/includes? emitted "@public _Cxc_Uncaught value")
@@ -3154,7 +3223,7 @@ def main:
 
 (deftest track-a6-non-typed-catch-synthesizes-uncaught-reason
   (testing "Track A/6 (2026-08-26) — the L12c end-catch-wrap synthesizes an Uncaught reason box when `e.userInfo[@\"reason\"]` is nil (Cocoa exceptions bubbling up from then:/do: bodies, or any @throw NSException without a reason box). The synthesized Uncaught carries `e.reason ?: e.name` as its msg, so subscribers can `<: Uncaught(msg: let m):` and print a human-readable failure text."
-    (let [emitted (emit/emit (lower-src "def Player:\n    hp: Int! = 100\n\n    alive <: take_damage(amount: Int) -> alive\n        |: amount > 0\n        then: hp => hp - amount\n\ndef Logger:\n    player: Player = Player()\n    n: Int! = 0\n\n    * <: player.take_damage_failed(reason:) -> self\n        then: n => n + 1\n\ndef main:\n    l: Logger = Logger()\n    -> running\n"))]
+    (let [emitted (emit/emit (lower-src "def Player:\n    -> init\n        hp : Int! => 100\n\n    alive <: take_damage(amount: Int) -> alive\n        |: amount > 0\n        then: hp => hp - amount\n\ndef Logger:\n    -> init\n        player : Player => Player()\n        n : Int! => 0\n\n    * <: player.take_damage_failed(reason:) -> self\n        then: n => n + 1\n\ndef main:\n    -> init\n        l : Logger => Logger()\n    init -> running\n"))]
       (is (str/includes? emitted "_Cxc_R__Cxc_Uncaught *__cxc_u = [[_Cxc_R__Cxc_Uncaught alloc] init]")
           "catch site alloc's an Uncaught box when reason is nil")
       (is (str/includes? emitted "(_Cxc_Uncaught){.msg = (e.reason ?: (e.name ?: @\"unknown\"))}")
@@ -3162,7 +3231,7 @@ def main:
 
 (deftest track-a2c-companion-reason-closed-sum-typed-only-lowers-without-wildcard
   (testing "Track A/2.c (2026-08-26) — when every `|:` clause on the target atom is typed (`as T(...)`) and the receiver's arm set covers every reason record, the dispatch is exhaustive WITHOUT a wildcard tail. This closes the sum against `:companion-index :reason-types` and makes companion-reason dispatch a closed-sum operation rather than open-with-wildcard."
-    (let [lowered (lower-src "def MyError:\n    msg: String\n\ndef Player:\n    hp: Int! = 100\n\n    alive <: take_damage(amount: Int) -> alive\n        |: amount > 0 as MyError(msg: \"neg\")\n        then: hp => hp - amount\n\ndef Logger:\n    player: Player = Player()\n    n: Int! = 0\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: MyError: print(1)\n\ndef main:\n    l: Logger = Logger()\n    -> running\n")]
+    (let [lowered (lower-src "def MyError:\n    msg: String\n\ndef Player:\n    -> init\n        hp : Int! => 100\n\n    alive <: take_damage(amount: Int) -> alive\n        |: amount > 0 as MyError(msg: \"neg\")\n        then: hp => hp - amount\n\ndef Logger:\n    -> init\n        player : Player => Player()\n        n : Int! => 0\n\n    * <: player.take_damage_failed(reason:) -> self\n        then:\n            reason:\n                <: MyError: print(1)\n\ndef main:\n    -> init\n        l : Logger => Logger()\n    init -> running\n")]
       (is (some? lowered)
           "closed sum: typed-only universe + arms covering every reason → exhaustive without wildcard"))))
 
@@ -3174,24 +3243,27 @@ def main:
 (deftest l9-or-continuation-parses-and-lowers-to-sync-send-with-recovery
   (testing "L9 (2026-08-26) — a sync `|>` send followed by an `or:` block parses into an `:emit` node carrying `:or-body`, which lowers to `:sync-send-with-recovery` and emits a Cocoa `@try/@catch` around the send-call. MVP handles bare `or:` with statement bodies; binding (`or e:`) and pattern-matched (`or T:`) variants are a follow-on."
     (let [emitted (emit/emit (lower-src "def Sink:
-    n: Int! = 0
+    -> init
+        n : Int! => 0
 
     alive <: pulse -> alive
         |: n < 3
         then: n => n + 1
 
 def Boss:
-    s: Sink = Sink()
+    -> init
+        s : Sink => Sink()
 
-    -> running
+    init -> running
         then:
             |> s.pulse()
             or:
                 |> s.pulse()
 
 def main:
-    b: Boss = Boss()
-    -> running
+    -> init
+        b : Boss => Boss()
+    init -> running
 "))]
       (is (str/includes? emitted "cxc_wait_for_processing")
           "the recovery site still calls the sync-send helper")
@@ -3202,7 +3274,7 @@ def main:
 
 (deftest track-b2-sync-send-with-recovery-carries-arms-terminal-shape
   (testing "Track B/2 (2026-08-26) — the lowered `:sync-send-with-recovery` node carries `:arms` as terminal shape. `:or-body` is retired; downstream (emit) reads `:arms` directly. Pins the shape by walking the AST for the recovery node and asserting a single-bare-arm program produces a one-arm list with a nil pattern."
-    (let [prog (lower-src "def S:\n    n: Int! = 0\n    * <: ping -> self\n        then: n => n + 1\n\ndef B:\n    s: S = S()\n    -> running\n        then:\n            |> s.ping()\n            or:\n                |> s.ping()\n\ndef main:\n    b: B = B()\n    -> running\n")
+    (let [prog (lower-src "def S:\n    -> init\n        n : Int! => 0\n    * <: ping -> self\n        then: n => n + 1\n\ndef B:\n    -> init\n        s : S => S()\n    init -> running\n        then:\n            |> s.ping()\n            or:\n                |> s.ping()\n\ndef main:\n    -> init\n        b : B => B()\n    init -> running\n")
           nodes (tree-seq coll? #(if (map? %) (vals %) (seq %)) prog)
           recov (first (filter #(and (map? %)
                                      (= :sync-send-with-recovery (:node %)))
@@ -3216,7 +3288,7 @@ def main:
 
 (deftest q1-f48-end-catch-wrap-appends-rethrow-after-cleanup
   (testing "Q1 (2026-08-26) — F48 :end-catch-wrap now appends `@throw;` after cleanup (log + companion emit + transitionToEnd) so sync-send callers can capture the failure on their own frame. Async callers' `cxc_send_async` wrapper swallows-with-log so the process doesn't crash. Pins the shape: cleanup fires BEFORE the re-throw (order matters — companion subscribers see the failure regardless of who catches upstream)."
-    (let [emitted (emit/emit (lower-src "def A:\n    n: Int! = 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef main:\n    a: A = A()\n    -> running\n        then: |> a.bump()\n"))
+    (let [emitted (emit/emit (lower-src "def A:\n    -> init\n        n : Int! => 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef main:\n    -> init\n        a : A => A()\n    init -> running\n        then: |> a.bump()\n"))
           wrap-idx    (str/index-of emitted "@catch (NSException *e) {")
           cleanup-idx (str/index-of emitted "[self transitionToEnd];" wrap-idx)
           throw-idx   (str/index-of emitted "    @throw;\n" cleanup-idx)]
@@ -3228,7 +3300,7 @@ def main:
 
 (deftest q1-cxc-wait-for-processing-returns-nsexception-captures-on-senders-frame
   (testing "Q1 (2026-08-26) — `cxc_wait_for_processing` runtime helper now returns `NSException *` (nil on success). Captures via `__block NSException *__captured` + inner `@try/@catch` inside the block, then wraps the whole dispatch in an outer `@try/@finally` so `_cxc_sending_to` is always cleaned up. No exception ever crosses the `dispatch_sync` queue boundary — avoids UB under F32 concurrent mode."
-    (let [emitted (emit/emit (lower-src "def A:\n    n: Int! = 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef main:\n    a: A = A()\n    -> running\n        then: |> a.bump()\n"))]
+    (let [emitted (emit/emit (lower-src "def A:\n    -> init\n        n : Int! => 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef main:\n    -> init\n        a : A => A()\n    init -> running\n        then: |> a.bump()\n"))]
       (is (str/includes? emitted "static inline NSException *cxc_wait_for_processing")
           "helper signature returns NSException*")
       (is (str/includes? emitted "__block NSException *__captured = nil;")
@@ -3240,13 +3312,13 @@ def main:
 
 (deftest q1-cxc-send-async-swallows-with-log
   (testing "Q1 (2026-08-26) — `cxc_send_async` wraps the block in `@try/@catch` and swallows the target's re-raised exception with an `NSLog` for oncall visibility. Preserves the pre-Q1 async fire-and-forget contract: async sends never crash the process. Companion emit already fired inside F48 before the re-throw, so subscribers still receive the failure signal."
-    (let [emitted (emit/emit (lower-src "def A:\n    n: Int! = 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef main:\n    a: A = A()\n    -> running\n        then: |> a.bump()\n"))]
+    (let [emitted (emit/emit (lower-src "def A:\n    -> init\n        n : Int! => 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef main:\n    -> init\n        a : A => A()\n    init -> running\n        then: |> a.bump()\n"))]
       (is (str/includes? emitted "cxc async unhandled")
           "async wrapper swallows with NSLog to stderr"))))
 
 (deftest q2-bounded-target-declares-sem-property-and-init
   (testing "Q2 (2026-08-26) — `def <Atom>(queue: bounded(N))` triggers three emit-side changes: (1) the atom's @interface synthesizes a `cxc_mailbox_sem` @property backed by an ivar; (2) `-cxc_structuralSetup` allocates it via `dispatch_semaphore_create(N)`; (3) unbounded atoms in the same program are unaffected (no sem property, no init). Pins the isolation — bounded discipline is per-class, opt-in, and doesn't perturb other atoms' shapes."
-    (let [emitted (emit/emit (lower-src "def A(queue: bounded(2)):\n    n: Int! = 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef B:\n    m: Int! = 0\n    * <: tick -> self\n        then: m => m + 1\n\ndef main:\n    a: A = A()\n    b: B = B()\n    -> running\n        then: |> a.bump()\n"))
+    (let [emitted (emit/emit (lower-src "def A(queue: bounded(2)):\n    -> init\n        n : Int! => 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef B:\n    -> init\n        m : Int! => 0\n    * <: tick -> self\n        then: m => m + 1\n\ndef main:\n    -> init\n        a : A => A()\n        b : B => B()\n    init -> running\n        then: |> a.bump()\n"))
           a-iface-start (str/index-of emitted "@interface A ")
           b-iface-start (str/index-of emitted "@interface B ")]
       (is (some? a-iface-start) "A @interface present")
@@ -3262,7 +3334,7 @@ def main:
 
 (deftest q2-bounded-target-sync-send-routes-through-bounded-helper
   (testing "Q2 (2026-08-26) — sync `|>` to a bounded target lowers to `cxc_wait_for_processing_bounded` (not `cxc_wait_for_processing`) with the target's sem accessor prepended. Pre-Q2 emitted `cxc_wait_for_processing(target, ^{ ... })`; post-Q2 with bounded target emits `cxc_wait_for_processing_bounded(target, [target cxc_mailbox_sem], ^{ ... })`. Q1's `:sync-send-checked` capture-and-rethrow shape still wraps — Q2 only swaps the helper name + adds the sem arg."
-    (let [emitted (emit/emit (lower-src "def A(queue: bounded(2)):\n    n: Int! = 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef main:\n    a: A = A()\n    -> running\n        then: |> a.bump()\n"))]
+    (let [emitted (emit/emit (lower-src "def A(queue: bounded(2)):\n    -> init\n        n : Int! => 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef main:\n    -> init\n        a : A => A()\n    init -> running\n        then: |> a.bump()\n"))]
       (is (str/includes? emitted "cxc_wait_for_processing_bounded(_a, [_a cxc_mailbox_sem]")
           "sync send to bounded target routes through _bounded helper with sem accessor")
       (is (str/includes? emitted "NSException *__cxc_bs = cxc_wait_for_processing_bounded")
@@ -3270,7 +3342,7 @@ def main:
 
 (deftest q2-unbounded-target-keeps-pre-q2-shape
   (testing "Q2 (2026-08-26) — sync `|>` to an unbounded (default) target emits the pre-Q2 unchanged `cxc_wait_for_processing` shape. No sem accessor, no bounded helper. Zero-cost for the default case: unbounded atoms carry no extra ivar, no extra helper call, no extra bytes of runtime."
-    (let [emitted (emit/emit (lower-src "def A:\n    n: Int! = 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef main:\n    a: A = A()\n    -> running\n        then: |> a.bump()\n"))]
+    (let [emitted (emit/emit (lower-src "def A:\n    -> init\n        n : Int! => 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef main:\n    -> init\n        a : A => A()\n    init -> running\n        then: |> a.bump()\n"))]
       (is (str/includes? emitted "cxc_wait_for_processing(_a, \"A.bump\", ^")
           "unbounded target keeps direct cxc_wait_for_processing call")
       (is (not (str/includes? emitted "cxc_wait_for_processing_bounded(_a"))
@@ -3280,7 +3352,7 @@ def main:
 
 (deftest q2-bounded-runtime-helpers-emit-once
   (testing "Q2 (2026-08-26) — the `cxc_send_async_bounded` + `cxc_wait_for_processing_bounded` runtime helpers are always emitted as part of `cxc-runtime-helpers` (whenever any atom is emitted, whether or not any target is actually bounded). Header-only helpers; no runtime cost for programs that never call them. Async variant uses `DISPATCH_TIME_NOW` (drop-newest); sync variant uses `DISPATCH_TIME_FOREVER` (block-until-space) per spec §1.11."
-    (let [emitted (emit/emit (lower-src "def A:\n    n: Int! = 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef main:\n    a: A = A()\n    -> running\n        then: |> a.bump()\n"))]
+    (let [emitted (emit/emit (lower-src "def A:\n    -> init\n        n : Int! => 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef main:\n    -> init\n        a : A => A()\n    init -> running\n        then: |> a.bump()\n"))]
       (is (str/includes? emitted "static inline void cxc_send_async_bounded(id target, dispatch_semaphore_t sem")
           "async bounded helper defined")
       (is (str/includes? emitted "static inline NSException *cxc_wait_for_processing_bounded(id target, dispatch_semaphore_t sem")
@@ -3292,7 +3364,7 @@ def main:
 
 (deftest hickey-cycle-277-prng-helpers-raise-on-invalid-state
   (testing "hickey-cycle-277 (2026-11-21) — round 2 finding #11 part A. Pre-cycle, `cxc_prng_new` returned -1 silently on handle-table exhaustion; `cxc_prng_next(-1)` then turned that invalid handle into an ordinary-looking zero. The caller saw 'random' zeros forever and never learned the table had overflowed. Fix at the ABI: raise NSException on both the exhaustion path and the invalid-handle path. Invalid state produces an explicit failure instead of a plausible random result. Reclamation (slot release on SeededPrng teardown) is deferred — this cycle closes the silent-degradation hole only."
-    (let [emitted (emit/emit (lower-src "def A:\n    n: Int! = 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef main:\n    a: A = A()\n    -> running\n        then: |> a.bump()\n"))]
+    (let [emitted (emit/emit (lower-src "def A:\n    -> init\n        n : Int! => 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef main:\n    -> init\n        a : A => A()\n    init -> running\n        then: |> a.bump()\n"))]
       (is (str/includes? emitted "[NSException raise:@\"CxcPrngExhaustion\"")
           "cxc_prng_new raises on handle-table exhaustion (no more silent -1)")
       (is (str/includes? emitted "[NSException raise:@\"CxcPrngInvalidHandle\"")
@@ -3304,7 +3376,7 @@ def main:
 
 (deftest hickey-cycle-279-async-send-snap-independent-of-block-shape
   (testing "hickey-cycle-279 (2026-11-21) — round 2 finding #6. Pre-cycle, async-send arg snapshotting was an emit-side shape-match: it triggered only when the last :call arg was an :objc-block-literal with exactly one :objc-msg stmt. Any code injecting a second stmt into the block silently turned snapshotting off — delivery-time evaluation of mutable field reads then diverged from enqueue-time semantics. Shape-dependent correctness. Fix at the seam: lower wraps the :call in a :c-stmt-expr with explicit snap :var-decls when args exist; the block refers to the snap locals via :raw-c-expr. Emit no longer special-cases async-send; shape independence by construction."
-    (let [emitted (emit/emit (lower-src "def A:\n    n: Int! = 0\n    * <: bump(amount: Int!) -> self\n        then: n => n + amount\n\ndef main:\n    a: A = A()\n    x: Int! = 5\n    -> running\n        then: a :> bump(amount: x)\n"))]
+    (let [emitted (emit/emit (lower-src "def A:\n    -> init\n        n : Int! => 0\n    * <: bump(amount: Int!) -> self\n        then: n => n + amount\n\ndef main:\n    -> init\n        a : A => A()\n        x : Int! => 5\n    init -> running\n        then: a :> bump(amount: x)\n"))]
       ;; The user's call to `a :> bump(amount: x)` must emit a snap of
       ;; `x` into a __cxc_snap0 local BEFORE the cxc_send_async call,
       ;; and the block must reference __cxc_snap0 (not x directly).
@@ -3324,7 +3396,7 @@ def main:
 
 (deftest q1-bare-sync-send-emits-capture-and-rethrow
   (testing "Q1 (2026-08-26) — bare sync `|>` (no `or:` arms) lowers to `:sync-send-checked` wrapping the raw send-call. Emit renders as `{ NSException *__cxc_bs = cxc_wait_for_processing(...); if (__cxc_bs) @throw __cxc_bs; }` — sender's own F48 catches the re-thrown exception (preserving pre-Q1 behavior where bare `|>` failure killed the sender's atom too). Without explicit capture + rethrow, the helper's non-nil return would be silently discarded."
-    (let [emitted (emit/emit (lower-src "def A:\n    n: Int! = 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef main:\n    a: A = A()\n    -> running\n        then: |> a.bump()\n"))]
+    (let [emitted (emit/emit (lower-src "def A:\n    -> init\n        n : Int! => 0\n    * <: bump -> self\n        then: n => n + 1\n\ndef main:\n    -> init\n        a : A => A()\n    init -> running\n        then: |> a.bump()\n"))]
       (is (str/includes? emitted "NSException *__cxc_bs = cxc_wait_for_processing")
           "bare sync send captures helper's return value")
       (is (str/includes? emitted "if (__cxc_bs) @throw __cxc_bs;")
@@ -3332,7 +3404,7 @@ def main:
 
 (deftest track-b3-typed-arm-emits-iskindofclass-dispatch
   (testing "Track B/3 (2026-08-26) — a typed `or T(field: let x):` arm emits `if ([__cxc_reason isKindOfClass:[_Cxc_R_T class]]) { <destructure> <body> } else { @throw; }`. The catch prelude extracts `__cxc_reason` from `e.userInfo[@\"reason\"]` and synthesizes `_Cxc_R__Cxc_Uncaught` on nil (mirrors L12c catch-side behavior)."
-    (let [emitted (emit/emit (lower-src+prelude "def MyError:\n    msg: String\n\ndef S:\n    n: Int! = 0\n    |: n >= 0 as MyError(msg: \"neg\")\n    * <: ping -> self\n        then: n => n + 1\n\ndef B:\n    s: S = S()\n    -> running\n        then:\n            |> s.ping()\n            or MyError(msg: let m):\n                |> s.ping()\n\ndef main:\n    b: B = B()\n    -> running\n"))]
+    (let [emitted (emit/emit (lower-src+prelude "def MyError:\n    msg: String\n\ndef S:\n    -> init\n        n : Int! => 0\n    |: n >= 0 as MyError(msg: \"neg\")\n    * <: ping -> self\n        then: n => n + 1\n\ndef B:\n    -> init\n        s : S => S()\n    init -> running\n        then:\n            |> s.ping()\n            or MyError(msg: let m):\n                |> s.ping()\n\ndef main:\n    -> init\n        b : B => B()\n    init -> running\n"))]
       (is (str/includes? emitted "id __cxc_reason = __cxc_or_e.userInfo[@\"reason\"]")
           "catch extracts the reason box from userInfo")
       (is (str/includes? emitted "_Cxc_R__Cxc_Uncaught *__cxc_u = [[_Cxc_R__Cxc_Uncaught alloc] init]")
@@ -3346,7 +3418,7 @@ def main:
 
 (deftest track-b3-bind-arm-terminal-suppresses-rethrow
   (testing "Track B/3 (2026-08-26) — a bind arm (`or e:`) is a catchall: emits an unconditional `else { id e = __cxc_reason; <body> }` and skips the `@throw;` fallback. When placed at the tail of a typed chain it makes the chain total; when placed alone it degenerates to the MVP catchall."
-    (let [emitted (emit/emit (lower-src+prelude "def MyError:\n    msg: String\n\ndef S:\n    n: Int! = 0\n    |: n >= 0 as MyError(msg: \"neg\")\n    * <: ping -> self\n        then: n => n + 1\n\ndef B:\n    s: S = S()\n    -> running\n        then:\n            |> s.ping()\n            or MyError(msg: let m):\n                |> s.ping()\n            or e:\n                |> s.ping()\n\ndef main:\n    b: B = B()\n    -> running\n"))]
+    (let [emitted (emit/emit (lower-src+prelude "def MyError:\n    msg: String\n\ndef S:\n    -> init\n        n : Int! => 0\n    |: n >= 0 as MyError(msg: \"neg\")\n    * <: ping -> self\n        then: n => n + 1\n\ndef B:\n    -> init\n        s : S => S()\n    init -> running\n        then:\n            |> s.ping()\n            or MyError(msg: let m):\n                |> s.ping()\n            or e:\n                |> s.ping()\n\ndef main:\n    -> init\n        b : B => B()\n    init -> running\n"))]
       (is (str/includes? emitted "isKindOfClass:[_Cxc_R_MyError class]"))
       (is (str/includes? emitted "id e = __cxc_reason")
           "bind arm declares a local `id` alias for the reason")
@@ -3359,7 +3431,7 @@ def main:
 
 (deftest track-b5-typed-arm-chain-preserves-source-order-and-terminates-with-throw
   (testing "Track B/5 (2026-08-26) — a multi-typed `or:` chain (no catchall) emits an `if / else if / else if / ... / else { @throw; }` dispatch preserving source order. Verifies: arms in the declared order become the corresponding if / else-if predicates; the final `else { @throw; }` re-raises unmatched reasons so the enclosing F48 wrapper (or an outer sync-send `or:`) still gets a chance."
-    (let [emitted (emit/emit (lower-src+prelude "def ErrA:\n    msg: String\n\ndef ErrB:\n    code: Int\n\ndef T:\n    n: Int! = 0\n    |: n < 3 as ErrA(msg: \"a\")\n    |: n < 3 as ErrB(code: 1)\n\n    -> running\n\n    running <: kick -> running\n        then: n => n + 1\n\ndef Sender:\n    t: T = T()\n\n    -> running\n        then:\n            |> t.kick()\n            or ErrA(msg: let m):\n                |> t.kick()\n            or ErrB(code: let c):\n                |> t.kick()\n\ndef main:\n    s: Sender = Sender()\n    -> running\n"))
+    (let [emitted (emit/emit (lower-src+prelude "def ErrA:\n    msg: String\n\ndef ErrB:\n    code: Int\n\ndef T:\n    -> init\n        n : Int! => 0\n    |: n < 3 as ErrA(msg: \"a\")\n    |: n < 3 as ErrB(code: 1)\n\n    init -> running\n\n    running <: kick -> running\n        then: n => n + 1\n\ndef Sender:\n    -> init\n        t : T => T()\n\n    init -> running\n        then:\n            |> t.kick()\n            or ErrA(msg: let m):\n                |> t.kick()\n            or ErrB(code: let c):\n                |> t.kick()\n\ndef main:\n    -> init\n        s : Sender => Sender()\n    init -> running\n"))
           idx-a  (str/index-of emitted "isKindOfClass:[_Cxc_R_ErrA class]")
           idx-b  (str/index-of emitted "isKindOfClass:[_Cxc_R_ErrB class]")]
       (is (some? idx-a) "ErrA arm gates on _Cxc_R_ErrA")
@@ -3371,7 +3443,7 @@ def main:
 
 (deftest track-b4-cross-atom-reason-record-recognized-verbatim
   (testing "Track B/4 (2026-08-26) — cross-atom reason transparency. Reason records are top-level globals; the wrapper class name is a deterministic function of the record name (`_Cxc_R_<T>`), so a sender's `or T(...):` arm and a receiver's `|: ... as T(...)` invariant see the same box class. No cross-atom wrapping / adapter is needed — the record IS the reason vocabulary, shared verbatim. Test: two atoms (thrower + sender) share a `SharedErr` record; both use the same `_Cxc_R_SharedErr` wrapper class in the emitted C."
-    (let [emitted (emit/emit (lower-src+prelude "def SharedErr:\n    code: Int\n\ndef Thrower:\n    n: Int! = 0\n    |: n < 3 as SharedErr(code: 42)\n\n    -> running\n\n    running <: kick -> running\n        then: n => n + 1\n\ndef Sender:\n    t: Thrower = Thrower()\n\n    -> running\n        then:\n            |> t.kick()\n            or SharedErr(code: let c):\n                |> t.kick()\n\ndef main:\n    s: Sender = Sender()\n    -> running\n"))]
+    (let [emitted (emit/emit (lower-src+prelude "def SharedErr:\n    code: Int\n\ndef Thrower:\n    -> init\n        n : Int! => 0\n    |: n < 3 as SharedErr(code: 42)\n\n    init -> running\n\n    running <: kick -> running\n        then: n => n + 1\n\ndef Sender:\n    -> init\n        t : Thrower => Thrower()\n\n    init -> running\n        then:\n            |> t.kick()\n            or SharedErr(code: let c):\n                |> t.kick()\n\ndef main:\n    -> init\n        s : Sender => Sender()\n    init -> running\n"))]
       (is (str/includes? emitted "@interface _Cxc_R_SharedErr")
           "single wrapper class synthesized for the shared reason record")
       (is (str/includes? emitted "_Cxc_R_SharedErr *__cxc_r = [[_Cxc_R_SharedErr alloc] init]")
@@ -3550,7 +3622,7 @@ def main:
   (str "def Pinger:\n    -> idle\n        then: self :> ping\n"
        "    idle <: ping -> self\n\n"
        (str/replace-first src "def main:\n"
-                          "def main:\n    p: Pinger! = Pinger()\n")))
+                          "def main:\n    p: Pinger! :- Pinger()\n")))
 
 (deftest unreachable-main-end-warns-with-phase-sequence-and-hint
   (let [fixture (slurp "test/fixtures/unreachable-end.cxc")]
@@ -4282,7 +4354,7 @@ def main:
 
 (deftest f31-f35-l1-sync-send-lowers-to-wait-for-processing
   (testing "F31/F35 Landing 1 — `|>` sync send lowers to `cxc_wait_for_processing` (spec framing: `|>` is a processing barrier). Retires the old `cxc_send_sync` name; under Layer 4 CXC_SINGLE_MAIN_QUEUE the helper is a nil-guarded direct call, under F32 it upgrades to dispatch_sync — the emit site is the sole substitution point."
-    (let [prog (lower-src "def Sink:\n    n: Int = 0\n\n    -> alive\n\n    alive <: absorb -> alive\n        then: n => n + 1\n\ndef main(sink: Sink):\n    -> running\n        then:\n            |> sink.absorb()\n")
+    (let [prog (lower-src "def Sink:\n    -> init\n        n : Int => 0\n\n    init -> alive\n\n    alive <: absorb -> alive\n        then: n => n + 1\n\ndef main(sink: Sink):\n    -> running\n        then:\n            |> sink.absorb()\n")
           main-cls (first (filter #(= "CxcMain" (:name %)) (:classes prog)))
           state-body (:body (first (filter #(clojure.string/starts-with?
                                              (:selector %) "cxc_stateInit")
@@ -4306,24 +4378,24 @@ def main:
 
 (deftest f39-l2-nonnil-on-atom-accepted
   (testing "F39 Landing 2 — `T!` on a reference type (atom) is legal. C-level representation identical to bare `T` (still a pointer); the contract is enforced at observation points in F39 L3 (not this landing)."
-    (let [prog (lower-src "def Widget:\n    bus: Widget! = Widget()\n\n    -> running\n\n    -> end\n\ndef main:\n    w: Widget = Widget()\n\n    -> running\n        then: print(0)\n")]
+    (let [prog (lower-src "def Widget:\n    -> init\n        bus : Widget! => Widget()\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> init\n        w : Widget => Widget()\n\n    init -> running\n        then: print(0)\n")]
       (is (= :objc-program (:node prog))
           "T! on atom lowers cleanly"))))
 
 (deftest f39-l2-nonnil-on-string-accepted
   (testing "F39 Landing 2 — `String!` is legal (String is reference-shaped)."
-    (let [prog (lower-src "def X:\n    name: String! = \"anon\"\n\n    -> running\n\n    -> end\n\ndef main:\n    x: X = X()\n\n    -> running\n        then: print(0)\n")]
+    (let [prog (lower-src "def X:\n    -> init\n        name : String! => \"anon\"\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> init\n        x : X => X()\n\n    init -> running\n        then: print(0)\n")]
       (is (= :objc-program (:node prog))))))
 
 (deftest f39-l5a-nonnil-on-value-primitive-accepted
   (testing "F39 Landing 5a (2026-08-20) — `T!` on a value primitive (Int!, Float!, etc.) is ACCEPTED under the unified rule. Bare `T` on a value type is nil-allowed (Optional-boxed at C level post-L5b); `T!` opts OUT of the envelope and lowers to raw `T`. Under L5a alone (no rep flip yet), both `Int!` and `Int` still emit `int64_t` — the semantic distinction only becomes visible when L5b flips bare-`T` to Optional-boxed. This test locks in the accept side; the pre-L5a `:cxc-f39-nonnil-on-value` reject is retired."
-    (let [prog (lower-src "def X:\n    n: Int! = 5\n\ndef main:\n    x: X = X()\n\n    -> running\n        then: print(0)\n")]
+    (let [prog (lower-src "def X:\n    n: Int! :- 5\n\ndef main:\n    -> init\n        x : X => X()\n\n    init -> running\n        then: print(0)\n")]
       (is (= :objc-program (:node prog))
           "T! on Int lowers cleanly under L5a"))))
 
 (deftest f39-l5a-nonnil-on-record-accepted
   (testing "F39 Landing 5a (2026-08-20) — `T!` on a record (value shape) is accepted. Same rationale as the primitive case: `T!` opts out of Optional-boxing (L5b) and emits the raw record C struct."
-    (let [prog (lower-src "def P:\n    x: Int\n\ndef X:\n    p: P! = P(x: 0)\n\ndef main:\n    -> running\n        then: print(0)\n")]
+    (let [prog (lower-src "def P:\n    x: Int\n\ndef X:\n    p: P! :- P(x: 0)\n\ndef main:\n    -> running\n        then: print(0)\n")]
       (is (= :objc-program (:node prog))
           "T! on record lowers cleanly under L5a"))))
 
@@ -4457,7 +4529,7 @@ def main:
 
 (deftest f39-l5b-ii-c-value-typed-nil-default-accepted
   (testing "F39 Landing 5b-ii-c (2026-08-22) — the L5b-i fence is retired: bare value-typed `T = nil` now lowers to Optional storage with a `{present:0}` init. Covers primitive (Int) on the atom-declaration path where the default is inlined into `cxc_stateInit`."
-    (let [prog (lower-src "def X:\n    n: Int = nil\n\n    -> running\n\n    -> end\n\ndef main:\n    x: X = X()\n\n    -> end\n        then: print(0)\n")]
+    (let [prog (lower-src "def X:\n    -> init\n        n : Int => nil\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> init\n        x : X => X()\n\n    init -> running\n    -> end\n        then: print(0)\n")]
       (is (= :objc-program (:node prog))
           "value-typed `Int = nil` lowers cleanly under Optional storage"))))
 
@@ -4467,13 +4539,13 @@ def main:
 
 (deftest f39-l5b-ii-c-record-typed-nil-default-accepted
   (testing "F39 Landing 5b-ii-c — record-typed fields (value-shaped structs) now accept `= nil` via Optional-boxed storage. The exact game-toys.cxc shape (`ActionMachine.fireball_target: Position = nil`) is unblocked."
-    (let [prog (lower-src "def Position:\n    x: Int = 0\n    y: Int = 0\n\ndef X:\n    p: Position = nil\n\n    -> running\n\n    -> end\n\ndef main:\n    x: X = X()\n\n    -> end\n        then: print(0)\n")]
+    (let [prog (lower-src "def Position:\n    x: Int :- 0\n    y: Int :- 0\n\ndef X:\n    -> init\n        p : Position => nil\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> init\n        x : X => X()\n\n    init -> running\n    -> end\n        then: print(0)\n")]
       (is (= :objc-program (:node prog))
           "record-typed `Position = nil` lowers cleanly under Optional storage"))))
 
 (deftest f39-l5b-ii-d-then-update-value-nonnil-inserts-runtime-check
   (testing "F39 Landing 5b-ii-d — assigning an Optional-typed RHS into a value-typed `T!` field emits a runtime presence check via `:c-value-nonnil-unwrap`. On absent the same warning-grade `cxc_nonnil_violation` L3 uses for reference `T!` fires; the underlying `.value` is taken either way (warning-grade, no abort). Site + name labels name the atom + field."
-    (let [prog   (lower-src "def X:\n    strict: Int! = 0\n    loose: Int = 5\n\n    -> running\n\n    running <: bump -> running\n        then: strict => loose\n\ndef main:\n    -> running\n        then: print(0)\n")
+    (let [prog   (lower-src "def X:\n    -> init\n        strict : Int! => 0\n        loose : Int => 5\n\n    init -> running\n\n    running <: bump -> running\n        then: strict => loose\n\ndef main:\n    -> running\n        then: print(0)\n")
           cls    (first (filter #(= "X" (:name %)) (:classes prog)))
           bump   (first (filter #(= "bump" (:selector %)) (:methods cls)))
           ;; F33 L3.b: `strict` write now targets `__cxc_next._strict`
@@ -4494,7 +4566,7 @@ def main:
 
 (deftest f39-l5b-ii-d-method-return-value-nonnil-inserts-runtime-check
   (testing "F39 Landing 5b-ii-d + L5 — a protocol-inherited default whose sync signature returns `T!` inserts the runtime presence check on the return path."
-    (let [prog     (lower-src "def P:\n    strict_read() :- Int!\n\n    strict_read() :- n\n\ndef X:\n    n: Int = 0\n\n    -> running\n\nextend X(P):\n    _dummy() :- 1\n\ndef main:\n    -> running\n        then: print(0)\n")
+    (let [prog     (lower-src "def P:\n    strict_read() :- Int!\n\n    strict_read() :- n\n\ndef X:\n    -> init\n        n : Int => 0\n\n    init -> running\n\nextend X(P):\n    _dummy() :- 1\n\ndef main:\n    -> running\n        then: print(0)\n")
           cls      (first (filter #(= "X" (:name %)) (:classes prog)))
           m        (first (filter #(= "strict_read" (:selector %)) (:methods cls)))
           ret-decl (first (filter #(and (map? %)
@@ -4513,31 +4585,31 @@ def main:
 
 (deftest f39-l5b-i-reference-typed-nil-default-still-accepted
   (testing "F39 Landing 5b-i — reference-typed fields (atoms, String) are UNAFFECTED. `_x = nil` is valid ObjC for pointer/id storage, so the fence deliberately excludes them. Guards against a regression where the fence overreaches into the reference-typed path already covered by F31/F35 install/cascade wiring. Counter needs `-> alive` here to parse as an atom (F68: def with no transitions is a record — a records-typed field would trip the fence, which is spec-correct)."
-    (let [prog (lower-src "def Counter:\n    n: Int = 0\n\n    -> alive\n\n    -> end\n\ndef X:\n    c: Counter = nil\n    s: String = nil\n\n    -> running\n\n    -> end\n\ndef main:\n    x: X = X()\n\n    -> end\n        then: print(0)\n")]
+    (let [prog (lower-src "def Counter:\n    -> init\n        n : Int => 0\n\n    init -> alive\n\n    -> end\n\ndef X:\n    -> init\n        c : Counter => nil\n        s : String => nil\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> init\n        x : X => X()\n\n    init -> running\n    -> end\n        then: print(0)\n")]
       (is (= :objc-program (:node prog))
           "reference-typed `= nil` defaults still lower cleanly"))))
 
 (deftest f33-cross-atom-data-field-read-allowed
   (testing "F33 (Proposal C+C1, 2026-08-17 rewrite): external `.field` reads on any atom are spec-legal. Reading is observation, not mutation; the previous cross-atom-read diagnostic was retracted. External mutation is impossible by grammar (parse has no `:assign`), so the encapsulation firewall is structural without needing a read-blocking guard."
-    (let [prog (lower-src "def Counter:\n    n: Int = 42\n\ndef main:\n    -> running\n        then: print(Counter().n)\n")]
+    (let [prog (lower-src "def Counter:\n    n: Int :- 42\n\ndef main:\n    -> running\n        then: print(Counter().n)\n")]
       (is (= :objc-program (:node prog))
           "external `Counter().n` read compiles cleanly under Proposal C+C1"))))
 
 (deftest f33-observable-read-still-allowed
   (testing "Observable reads compile — the observable-wrapped shape is one of two valid patterns for exposing computed views (the other being direct `.field` reads under Proposal C+C1)."
-    (let [prog (lower-src "def Counter:\n    raw_n: Int = 42\n\n    n :- raw_n\n\ndef main:\n    -> running\n        then: print(Counter().n)\n")]
+    (let [prog (lower-src "def Counter:\n    raw_n: Int :- 42\n\n    n :- raw_n\n\ndef main:\n    -> running\n        then: print(Counter().n)\n")]
       (is (= :objc-program (:node prog))
           "observable read is spec-legal"))))
 
 (deftest f33-self-field-read-still-allowed
   (testing "Self-field reads inside the atom's own observable / invariant / transition body compile — `self.n` (or bare `n`) reads the data field directly. Post F67 L4: observables replace the reader-method surface."
-    (let [prog (lower-src "def Counter:\n    n: Int = 10\n\n    bump() :- n + 1\n\n    -> running\n\n    -> end\n\ndef main:\n    c: Counter = Counter()\n\n    -> running\n        then: print(0)\n")]
+    (let [prog (lower-src "def Counter:\n    -> init\n        n : Int => 10\n\n    bump() :- n + 1\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> init\n        c : Counter => Counter()\n\n    init -> running\n        then: print(0)\n")]
       (is (= :objc-program (:node prog))
           "self.n inside Counter's own observable compiles cleanly"))))
 
 (deftest f67-l2-parametric-observable-lowers-with-args
   (testing "F67 L2 (Proposal G): parametric observables `<name>(args) :- <expr>` emit as ObjC methods with declared params. The observable body may reference both self-fields and its own args; both resolve during type inference. Under Proposal G this shape replaces reader methods — `function healed_by(self, amt) -> Int: return self.hp + amt` migrates to `healed_by(amt: Int) :- hp + amt`."
-    (let [prog (lower-src "def Player:\n    hp: Int! = 100\n    max_hp: Int! = 100\n\n    healed_by(amt: Int) :- hp + amt\n\n    -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(0)\n")
+    (let [prog (lower-src "def Player:\n    -> init\n        hp : Int! => 100\n        max_hp : Int! => 100\n\n    healed_by(amt: Int) :- hp + amt\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(0)\n")
           cls  (first (filter #(= "Player" (:name %)) (:classes prog)))
           obs  (first (filter #(re-matches #"healed_by.*" (or (:selector %) "")) (:methods cls)))]
       (is (some? obs) "parametric observable emits as :objc-method")
@@ -4554,7 +4626,7 @@ def main:
 
 (deftest f67-l2-zero-arg-observable-still-lowers
   (testing "F67 L2: zero-arg observable shape is preserved — `<name> :- <expr>` (no parens) still parses and lowers exactly as before. The parametric extension does not require parens on zero-arg observables."
-    (let [prog (lower-src "def Counter:\n    n: Int = 0\n\n    doubled :- n + n\n\n    -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(0)\n")
+    (let [prog (lower-src "def Counter:\n    -> init\n        n : Int => 0\n\n    doubled :- n + n\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(0)\n")
           cls  (first (filter #(= "Counter" (:name %)) (:classes prog)))
           obs  (first (filter #(= "doubled" (:selector %)) (:methods cls)))]
       (is (some? obs) "zero-arg observable still emits with bare selector")
@@ -4563,7 +4635,7 @@ def main:
 
 (deftest f67-l2-parametric-observable-multi-arg
   (testing "F67 L2: parametric observables with multiple args. Each arg becomes an ObjC method param; the body expression sees all args + self-fields in scope."
-    (let [prog (lower-src "def Box:\n    w: Int = 0\n    h: Int = 0\n\n    scaled_area(sx: Int, sy: Int) :- (w * sx) * (h * sy)\n\n    -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(0)\n")
+    (let [prog (lower-src "def Box:\n    -> init\n        w : Int => 0\n        h : Int => 0\n\n    scaled_area(sx: Int, sy: Int) :- (w * sx) * (h * sy)\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> running\n        then: print(0)\n")
           cls  (first (filter #(= "Box" (:name %)) (:classes prog)))
           obs  (first (filter #(re-matches #"scaled_area.*" (or (:selector %) "")) (:methods cls)))]
       (is (some? obs) "multi-arg parametric observable emits")
@@ -4702,7 +4774,7 @@ def main:
 
 (deftest f18-l1-let-in-do-clause-of-transition
   (testing "F18 L1 — `let` also works inside a receive-glyph transition's `do:` clause on a real atom (main-as-atom path)."
-    (let [prog  (lower-src "def Counter:\n    n: Int = 0\n\n    -> running\n\n    -> end\n\n    running <: bump -> running\n        then:\n            let doubled = n + n\n            print(doubled)\n\ndef main:\n    c: Counter = Counter()\n\n    -> running\n        then: print(0)\n")
+    (let [prog  (lower-src "def Counter:\n    -> init\n        n : Int => 0\n\n    init -> running\n\n    -> end\n\n    running <: bump -> running\n        then:\n            let doubled = n + n\n            print(doubled)\n\ndef main:\n    -> init\n        c : Counter => Counter()\n\n    init -> running\n        then: print(0)\n")
           c-cls (first (filter #(= "Counter" (:name %)) (:classes prog)))
           bump  (first (filter #(= "bump" (:selector %)) (:methods c-cls)))]
       (is (some? bump))
@@ -4756,7 +4828,7 @@ def main:
 
 (deftest f13-l2-no-modifier-keeps-default-strong-for-atoms
   (testing "F13 L2 — an atom-typed data field WITHOUT a modifier still emits `(strong)` — the pre-L2 default is preserved for the no-modifier case."
-    (let [prog (lower-src "def Owner:\n    -> alive\n\ndef Child:\n    owner: Owner = Owner()\n\n    -> alive\n\ndef main:\n    -> running\n        then: print(0)\n")
+    (let [prog (lower-src "def Owner:\n    -> alive\n\ndef Child:\n    -> init\n        owner : Owner => Owner()\n\n    init -> alive\n\ndef main:\n    -> running\n        then: print(0)\n")
           child (first (filter #(= "Child" (:name %)) (:classes prog)))
           f     (first (filter #(= "owner" (:name %)) (:properties child)))]
       ;; F33 L5 — data-field @properties are readonly. The strong
@@ -4792,7 +4864,7 @@ def main:
 
 (deftest f69-l2-def-kind-agent
   (testing "F69 L2 — def with transitions resolves to :agent"
-    (let [ctx (ctx-for "def Counter:\n    n: Int = 0\n\n    -> running\n\n    running <: bump -> self\n        then: n => n + 1\n\ndef main:\n    -> running\n")]
+    (let [ctx (ctx-for "def Counter:\n    -> init\n        n : Int => 0\n\n    init -> running\n\n    running <: bump -> self\n        then: n => n + 1\n\ndef main:\n    -> running\n")]
       (is (= :agent (lower/def-kind ctx "Counter"))))))
 
 (deftest f69-l2-def-kind-protocol
@@ -4898,7 +4970,7 @@ def main:
 
 (deftest f39-l5b-ii-c-collect-emits-optional-typedefs-for-bare-value-fields
   (testing "F39 Landing 5b-ii-c (2026-08-22) — flip landed: `collect-optional-types` scans record/atom envs for value-typed bare-`T` fields and emits the corresponding `_Cxc_Optional_<T>` typedefs (`_Cxc_Optional_Int64` for Int, plus `_Cxc_Optional_Bool` always when any Optional exists so ord binops have somewhere to land)."
-    (let [prog (lower-src "def X:\n    n: Int = 5\n\n    -> running\n\n    -> end\n\ndef main:\n    x: X = X()\n\n    -> end\n        then: print(0)\n")
+    (let [prog (lower-src "def X:\n    -> init\n        n : Int => 5\n\n    init -> running\n\n    -> end\n\ndef main:\n    -> init\n        x : X => X()\n\n    init -> running\n    -> end\n        then: print(0)\n")
           opt-names (set (keep #(when (str/starts-with? (:name %) "_Cxc_Optional_")
                                   (:name %))
                                (:structs prog)))]
@@ -4949,7 +5021,7 @@ def main:
 (deftest f39-l6-coalesce-right-hand-side-required
   (testing "F39 Landing 6 — `??` is a binary infix op; a missing RHS is a parse error. This is what makes `??` the ergonomic \"force unwrap\": the user MUST provide a fallback, they can't accidentally get a raw T without saying what nil should become. Guards the design property from a future parser refactor accidentally making RHS optional."
     (is (thrown? clojure.lang.ExceptionInfo
-                 (lower-src "def main:\n    x: Int = nil ??\n\n    -> end\n        then: print(0)\n")))))
+                 (lower-src "def main:\n    -> init\n        x : Int => nil ??\n\n    init -> running\n    -> end\n        then: print(0)\n")))))
 
 ;; ---------------------------------------------------------------------------
 ;; F39 Landing 7 — `if let x = maybe:` scoped unwrap (statement form).
@@ -4957,7 +5029,7 @@ def main:
 
 (deftest f39-l7-if-let-parses-into-if-let-ast
   (testing "F39 Landing 7 — `if let <ident> [: T] = <expr>: <block> [else: <block>]` parses to `{:node :if-let :bindings [...] :then <block> :else <block-or-nil>}`. Single-binding form with an else-block. `let` is dispatched from `if` — bare `if <cond>:` (without `let`) fires a targeted `parse-if-let-statement` reject pointing at K5 deferral."
-    (let [prog (lower-src (str "def Slot:\n    n: Int! = 5\n\n    -> alive\n\n"
+    (let [prog (lower-src (str "def Slot:\n    -> init\n        n : Int! => 5\n\n    init -> alive\n\n"
                                "def X:\n"
                                "    other: Slot\n\n"
                                "    -> running\n\n"
@@ -4974,7 +5046,7 @@ def main:
 
 (deftest f39-l7-if-let-reference-nullable-emits-nested-if-with-nil-guard
   (testing "F39 Landing 7 — reference-typed RHS (nullable atom) lowers to a `:c-scope` wrapping [{:node :var-decl} for the tmp, {:node :c-if-chain} for the guard]. The guard branch's first stmt is the unwrapped binding (`Slot * s = __cxc_ifl_0`), followed by the user then-body. The else-block is present when supplied."
-    (let [prog (lower-src (str "def Slot:\n    n: Int! = 5\n\n    -> alive\n\n"
+    (let [prog (lower-src (str "def Slot:\n    -> init\n        n : Int! => 5\n\n    init -> alive\n\n"
                                "def X:\n"
                                "    other: Slot\n\n"
                                "    -> running\n\n"
@@ -5013,7 +5085,7 @@ def main:
 
 (deftest f39-l7-if-let-no-else-branch-is-legal
   (testing "F39 Landing 7 — the else-block is optional; when omitted, guard-fail falls through with no-op. Common shape for `if let x = maybe: emit(x)` style dispatch. Emit has no `else { ... }` clause on the `:c-if-chain`."
-    (let [prog (lower-src (str "def Slot:\n    n: Int! = 5\n\n    -> alive\n\n"
+    (let [prog (lower-src (str "def Slot:\n    -> init\n        n : Int! => 5\n\n    init -> alive\n\n"
                                "def X:\n"
                                "    other: Slot\n\n"
                                "    -> running\n\n"
@@ -6593,9 +6665,10 @@ def main:
 (deftest wildcard-self-parametric-arm-with-updates-emits-body
   (testing "2026-09-24 — a `* <: msg(p: T) -> self` arm carrying `=>` field updates keeps those updates in the emitted method body. Prior behavior: `transition-is-handler-shape?` classified any parametric wildcard-self arm as a handler-decl, and `transition->handler-decl` silently dropped `:updates`, leaving an empty method that ran only `[self checkInvariants]` twice. Zero-arg wildcard-self arms already routed through the transition-branch path (params `nil` skipped the classifier), so their updates landed; this test locks parity for the parametric case."
     (let [lowered (lower-src "def A:
-    n: Int! = 0
+    -> init
+        n : Int! => 0
 
-    -> phase_a
+    init -> phase_a
 
     phase_a <: swap -> phase_b
 
@@ -6607,9 +6680,10 @@ def main:
     -> end
 
 def main:
-    a: A = A()
+    -> init
+        a : A => A()
 
-    -> running
+    init -> running
         then: |> a.bump(delta: 3)
 ")
           a-cls  (first (filter #(= "A" (:name %)) (:classes lowered)))
@@ -6633,17 +6707,19 @@ def main:
           "and the snapshot machinery commits _cxc_next back to storage")))
   (testing "handler-shape stmts-only arms remain handler-decls: no updates, no snapshot machinery, the emitted body still runs the user statements. Locks the migration story — pure side-effect handlers keep their small footprint."
     (let [lowered (lower-src "def A:
-    n: Int! = 0
+    -> init
+        n : Int! => 0
 
-    -> running
+    init -> running
 
     * <: log_it(msg: Int) -> self
         then: print(msg.to_string())
 
 def main:
-    a: A = A()
+    -> init
+        a : A => A()
 
-    -> running
+    init -> running
         then: |> a.log_it(msg: 42)
 ")
           a-cls  (first (filter #(= "A" (:name %)) (:classes lowered)))
@@ -6654,9 +6730,10 @@ def main:
 (deftest observation-body-can-call-earlier-parametric-observation-on-self
   (testing "2026-09-24 — an observation body may call `self.other(args)` when `other` is a parametric observation declared earlier on the same atom. Prior behavior: `infer-observables-in-atom-env`'s reduce threaded `known` (typed obs so far) into `:self-fields` only; `infer-method-call-type` looked up on the outer atom-env's `:observable-index`, which didn't yet contain the peer obs. The declaration-order call failed with `method/observable X on atom A`."
     (let [lowered (lower-src "def A:
-    n: Int! = 0
+    -> init
+        n : Int! => 0
 
-    -> running
+    init -> running
 
     pick(k: Int) :- ||: k == 0 : n ||: else : 0
     first        :- self.pick(0)
@@ -6664,9 +6741,10 @@ def main:
     -> end
 
 def main:
-    a: A = A()
+    -> init
+        a : A => A()
 
-    -> running
+    init -> running
         then: print(a.first.to_string())
 ")
           a-cls    (first (filter #(= "A" (:name %)) (:classes lowered)))
@@ -6679,9 +6757,10 @@ def main:
 (deftest observation-body-deferred-does-not-npe-on-peer-read
   (testing "2026-09-24 — when observation A's body defers on pass 1 (a container method not yet synthesized), a peer observation B that reads A via a plain ident used to NPE inside `cxc-type->type-kw` (A had `:type-kw nil` and no `:cxc-ty`, so `wrap-field-tk` called cxc-type->type-kw on nil). B now throws a `observation-body-deferred:` `:cxc-user-error` that `try-infer-observation-body` swallows on pass 1; pass 2 (post-container-synth) re-types both without incident."
     (let [lowered (lower-src "def A:
-    xs: List of Int = []
+    -> init
+        xs : List of Int => []
 
-    -> running
+    init -> running
 
     heroes :- xs.filter(v => v > 0)
     tally  :- heroes.count
@@ -6689,9 +6768,10 @@ def main:
     -> end
 
 def main:
-    a: A = A()
+    -> init
+        a : A => A()
 
-    -> running
+    init -> running
         then: print(a.tally.to_string())
 ")
           a-cls   (first (filter #(= "A" (:name %)) (:classes lowered)))
@@ -6769,9 +6849,9 @@ def main:
 
 (def ^:private cb-sample
   "def plugin:
-    name:    String!       = \"testlib\"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
+    name:    String!      :- \"testlib\"
+    version: SemVer!      :- SemVer(0, 1, 0)
+    compat:  VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
                                           max: SemVer(2, 0, 0))
     foreign \"testlib\":
         callback \"ts_subscribe_key\" -> Keyboard._on_key
@@ -7764,9 +7844,10 @@ def main:
     y: Int!
 
 def main:
-    cells: List of Cell = [Cell(x: 1, y: 2), Cell(x: 3, y: 4)]
+    -> init
+        cells : List of Cell => [Cell(x: 1, y: 2), Cell(x: 3, y: 4)]
 
-    -> running
+    init -> running
         then:
             let c = cells.seq().min_by(c => c.x)
             print(c.x)
@@ -7786,9 +7867,10 @@ def main:
     y: Int!
 
 def main:
-    cells: List of Cell = [Cell(x: 1, y: 2)]
+    -> init
+        cells : List of Cell => [Cell(x: 1, y: 2)]
 
-    -> running
+    init -> running
         then:
             let c = cells.seq().max_by(c => c.x)
             print(c.x)
@@ -7814,9 +7896,10 @@ def main:
     y: Int!
 
 def main:
-    cells: List of Cell = [Cell(x: 7, y: 11)]
+    -> init
+        cells : List of Cell => [Cell(x: 7, y: 11)]
 
-    -> running
+    init -> running
         then:
             let c = cells.seq().first()
             print(c.x)
@@ -7842,9 +7925,10 @@ def main:
     y: Int!
 
 def main:
-    cells: List of Cell = [Cell(x: 1, y: 2)]
+    -> init
+        cells : List of Cell => [Cell(x: 1, y: 2)]
 
-    -> running
+    init -> running
         then:
             let c: Cell! = cells.seq().min_by(c => c.x) ?? Cell(x: 0, y: 0)
             print(c.x)
@@ -7861,9 +7945,10 @@ def main:
     y: Int!
 
 def main:
-    cells: List of Cell = [Cell(x: 7, y: 11)]
+    -> init
+        cells : List of Cell => [Cell(x: 7, y: 11)]
 
-    -> running
+    init -> running
         then:
             let c: Cell! = cells.seq().first() ?? Cell(x: 0, y: 0)
             print(c.x)
