@@ -87,6 +87,72 @@ Skills for both humans and agents:
 - [cxc-authoring](.claude/skills/cxc-authoring/SKILL.md) - rules and patterns for writing new `.cxc` code.
 - [cxc-cleanup-audit](.claude/skills/cxc-cleanup-audit/SKILL.md) - audit an existing `.cxc` file against the 25 anti-patterns from the guide.
 
+## Devtooling across edit, compile, run
+
+A cxc program passes through three phases. Each phase produces one artefact of interest.
+
+```
+                     edit-time          │  compile-time       │  run-time
+                     ─────────          │  ────────────       │  ────────
+ you write       ──► .cxc           ──► │  .m + binary    ──► │  live process
+ derived             writing-corvid     │  .shape.json        │  trace.jsonl
+                     spec, PATTERNS     │  .cxc-caps          │  REPL socket
+
+ own artefact        .cxc source        │  binary + sidecar   │  trace
+ maturity            thin               │  solid              │  rich
+```
+
+Edit-time looks weak on its own. cxc ships no LSP, no completion plugin, and no jump-to-def. cxc carries three text references instead: writing-corvid for shape conventions, PATTERNS.md for translations from other languages, and docs/spec as the normative behind both. You write in a plain text editor.
+
+Compile-time is steady. `cxc compile` runs lex → parse → resolve → lower → emit, hands over to clang, and drops a `.shape.json` sidecar next to the binary. Invariants carried at this layer include F48 end-catch-wrap, F49 pre-store invariants, F39 nullability, and F56 C-id mangling. The pre-push hook runs the full test suite, two clj-kondo surfaces, and a reflection check across every cxc namespace. The `--no-repl` flag elides the run-time inspection surface for lean-binary builds.
+
+Run-time is the richest leg. Every binary opens a Unix socket at `$XDG_RUNTIME_DIR/cxc-repl-<pid>.sock` by default, carrying a **Trace capability**. The op surface decomposes into four slices:
+
+```
+  REPL op surface
+  ───────────────
+  query(trace-frontier)    atoms  read  inspect  restarts  last_error
+  append(trace, event)     send  send-typed  restart  chaos
+                           swap  swap_batch  redef
+  trace-recording ctrl     set_pause_on_raise  pause  resume
+  shape (edit-time,        doc  browse  reflection  eval
+   client-side from              (client reads .shape.json, no binary call)
+   sidecar)
+```
+
+Pause-on-raise closes the last big gap. A raise used to be terminal. The atom died and took its state with it. The `set_pause_on_raise 1` toggle changes that. The F48 catch now stashes the pre-raise snapshot, suspends the atom's own_queue, and hands the REPL a coherent state to inspect, redef, and resume.
+
+The payoff is in the crossovers:
+
+```
+        source             binary           live process
+          │                  │                  │
+          ▼                  ▼                  ▼
+    ┌─────────┐        ┌──────────┐        ┌─────────┐
+    │  edit   │───────►│ compile  │───────►│   run   │
+    └─────────┘        └──────────┘        └─────────┘
+         ▲                  │                   │
+         │                  │                   │
+         │   shape sidecar  │                   │
+         │ ◄────────────────┘                   │
+         │   (REPL doc / browse / reflection    │
+         │    / eval read sidecar, not binary)  │
+         │                                      │
+         │           trace.jsonl                │
+         │ ◄────────────────────────────────────┤
+         │   (cxc view, cxc coverage,           │
+         │    cxc trace-index)                  │
+         │                                      │
+         │           REPL socket                │
+         │ ◄────────────────────────────────────┘
+             (atoms, read, inspect, eval,
+              last_error, pause-on-raise, redef)
+```
+
+Each phase produces one artefact. The sidecar and the trace both feed back into edit-time inquiry. The shape sidecar crosses compile → edit. The trace crosses run → edit through `cxc view` and through the REPL `read` / `inspect` / `eval` / `last_error` ops.
+
+An LSP would land as another consumer of both artefacts. Shape powers the usual LSP surface (jump-to-def, completion, hover-for-type). Trace adds a second surface not covered by the usual LSP: hover-for-recent-values on a field, which-arms-fired-last-run on a transition, untested-paths overlays from `cxc coverage`. This is why edit-time looks thin today but stays manageable in practice. The authoring loop runs source → compile → run → probe → source. The probe step does the work normally done up front by an LSP, against real state rather than static guesses.
+
 ## Where things live
 
 **Language**
