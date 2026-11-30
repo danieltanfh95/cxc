@@ -1297,24 +1297,47 @@
                                       "only to single reference types (atoms, "
                                       "`String`), not to compound types "
                                       "(spec §6.14)."))))
-        [dflt p]      (if (at? tokens p :glyph "=")
-                        (let [[e p2] (parse-expr tokens (inc p))]
-                          [e p2])
-                        [nil p])
-        _             (when (at? tokens p :glyph ":-")
-                        (fail! tokens p
-                               (str "`" fname ": <Type> :- <body>` is not a valid "
-                                    "observation shape at v1.0. The `:Type` "
-                                    "annotation belongs AFTER `:-`, not before it. "
-                                    "Rewrite as one of:\n\n"
-                                    "    " fname " :- <body>              # inferred return type\n"
-                                    "    " fname " :- <Type> = <body>     # explicit return type on one line\n"
-                                    "    " fname "(args) :- <Type>        # parametric obs, return type after :-\n"
-                                    "        <body>                       # body on the next indented line\n\n"
-                                    "See docs/writing-corvid/04-common-mistakes.md.")))
-        base-field    {:node :field :name fname :type ty :default dflt}]
+        ;; hickey-cycle-314 D4 (2026-11-30) — `name : Type :- body` is
+        ;; the new type-first observation shape (atom body) or record/
+        ;; plugin field default. Phase A: parse-field recognizes `:-`
+        ;; after the type and parses an `:observable` node. In atom
+        ;; bodies this flows naturally into the observation pipeline;
+        ;; record/plugin bodies that adopt `:-` land in a follow-on
+        ;; commit (D5/D6 lowering extension).
+        ;;
+        ;; Three body shapes are accepted after `name : Type :-`:
+        ;;   name : Type :- expr                          (inline)
+        ;;   name : Type :-\n    <indented body>          (bodyful block)
+        ;;   name : Type :-\n    |: prop\n    = expr      (NOT yet)
+        ;;
+        ;; The proposition-body form stays on the pre-D4 shape for now;
+        ;; the new type-first + proposition shape is `name : Type :-
+        ;; <body>` with `|:` propositions inlined into the body block.
+        [observation-p p-after] (if (at? tokens p :glyph ":-")
+                                  (let [[_ p2] (expect tokens p :glyph ":-")
+                                        [body p3]
+                                        (cond
+                                          (and (at? tokens p2 :newline)
+                                               (at? tokens (inc p2) :indent))
+                                          (parse-do-block-stmts tokens p2)
+                                          :else
+                                          (parse-expr tokens p2))]
+                                    [{:node :observable
+                                      :name fname
+                                      :params []
+                                      :return-type ty
+                                      :expr body} p3])
+                                  [nil p])
+        [dflt p]      (if observation-p
+                        [nil p-after]
+                        (if (at? tokens p :glyph "=")
+                          (let [[e p2] (parse-expr tokens (inc p))]
+                            [e p2])
+                          [nil p]))
+        base-field    (or observation-p
+                          {:node :field :name fname :type ty :default dflt})]
     [(cond-> base-field
-       modifier (assoc :modifier modifier)) p]))
+       (and modifier (not observation-p)) (assoc :modifier modifier)) p]))
 
 (defn- parse-param
   "For function params & atom constructor params: name: Type [= default]."
