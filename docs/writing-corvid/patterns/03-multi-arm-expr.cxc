@@ -1,10 +1,16 @@
 def Aggregator:
     use console: Console
-    total: Int! = 0
-    count: Int! = 0
+    total: Int!
+    count: Int!
 
     avg :- ||: self.count > 0 : self.total / self.count
            ||: else           : 0
+
+    -> init
+        total => 0
+        count => 0
+
+    init -> idle
 
     idle <: add(v: Int) -> idle
         total => total + v
@@ -14,9 +20,12 @@ def Aggregator:
         console.write("count=" + count.to_string() + " total=" + total.to_string() + " avg=" + self.avg.to_string())
 
 def main:
-    a: Aggregator! = Aggregator()
+    a: Aggregator!
 
-    -> running
+    -> init
+        a => Aggregator()
+
+    init -> running
         |> a.add(v: 10)
         |> a.add(v: 20)
         |> a.add(v: 30)

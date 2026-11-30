@@ -1,6 +1,11 @@
 def Sink:
     use console: Console
-    seen: Int! = 0
+    seen: Int!
+
+    -> init
+        seen => 0
+
+    init -> idle
 
     idle <: put(v: Int) -> idle
         seen => seen + 1
@@ -11,9 +16,13 @@ def Doubler(target: Sink!):
         |> target.put(v: x * 2)
 
 def main:
-    s: Sink! = Sink()
-    d: Doubler! = Doubler(target: s)
+    s: Sink!
+    d: Doubler!
 
-    -> running
+    -> init
+        s => Sink()
+        d => Doubler(target: s)
+
+    init -> running
         |> d.work(x: 3)
         |> d.work(x: 7)

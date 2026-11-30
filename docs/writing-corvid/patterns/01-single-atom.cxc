@@ -1,6 +1,11 @@
 def Counter:
     use console: Console
-    n: Int! = 0
+    n: Int!
+
+    -> init
+        n => 0
+
+    init -> idle
 
     idle <: bump -> idle
         n => n + 1
@@ -14,9 +19,12 @@ def Counter:
         console.write("report: n=" + n.to_string())
 
 def main:
-    c: Counter! = Counter()
+    c: Counter!
 
-    -> running
+    -> init
+        c => Counter()
+
+    init -> running
         |> c.bump()
         |> c.bump()
         |> c.reset()

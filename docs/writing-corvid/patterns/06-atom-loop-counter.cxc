@@ -1,7 +1,9 @@
 def Counter(limit: Int!):
     use console: Console
-    n: Int = 0
+    n: Int
+
     -> counting
+        n => 0
         self :> tick
 
     counting <: tick -> counting
@@ -16,7 +18,11 @@ def Counter(limit: Int!):
         :> finished
 
 def main:
-    counter: Counter = Counter(limit: 3)
-    -> running
+    counter: Counter
+
+    -> init
+        counter => Counter(limit: 3)
+
+    init -> running
 
     running <: counter.finished -> end

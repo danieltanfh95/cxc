@@ -1,6 +1,11 @@
 def Registry:
     use console: Console
-    items: List of Int = []
+    items: List of Int
+
+    -> init
+        items => []
+
+    init -> idle
 
     idle <: add(v: Int) -> idle
         items => items.append(v)
@@ -14,9 +19,12 @@ def Registry:
         items.for_each(x => console.write("  " + x.to_string()))
 
 def main:
-    r: Registry! = Registry()
+    r: Registry!
 
-    -> running
+    -> init
+        r => Registry()
+
+    init -> running
         |> r.add(v: 5)
         |> r.add(v: 12)
         |> r.add(v: 3)

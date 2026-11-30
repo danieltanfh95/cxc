@@ -9,8 +9,14 @@ def Task:
 
 def Worker:
     use console: Console
-    buffered: List of String = []
-    processed: Int! = 0
+    buffered: List of String
+    processed: Int!
+
+    -> init
+        buffered  => []
+        processed => 0
+
+    init -> idle
 
     idle <: submit(t: Task) -> idle
         |: t.kind == Kind.print_it
@@ -30,9 +36,12 @@ def Worker:
 
 def main:
     use console: Console
-    w: Worker! = Worker()
+    w: Worker!
 
-    -> running
+    -> init
+        w => Worker()
+
+    init -> running
         |> w.submit(t: Task(kind: Kind.print_it,   payload: "hello"))
         |> w.submit(t: Task(kind: Kind.buffer_it,  payload: "queued-1"))
         |> w.submit(t: Task(kind: Kind.buffer_it,  payload: "queued-2"))
