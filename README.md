@@ -89,7 +89,7 @@ Skills for both humans and agents:
 
 ## Devtooling across edit, compile, run
 
-A cxc program passes through three phases. Each phase produces one artefact of interest.
+A cxc program passes through three phases. Each phase produces one artefact.
 
 ```
                      edit-time          │  compile-time       │  run-time
@@ -98,15 +98,14 @@ A cxc program passes through three phases. Each phase produces one artefact of i
  derived             writing-corvid     │  .shape.json        │  trace.jsonl
                      spec, PATTERNS     │  .cxc-caps          │  REPL socket
 
- own artefact        .cxc source        │  binary + sidecar   │  trace
- maturity            thin               │  solid              │  rich
+ artefact            .cxc source        │  binary + sidecar   │  trace
 ```
 
-Edit-time looks weak on its own. cxc ships no LSP, no completion plugin, and no jump-to-def. cxc carries three text references instead: writing-corvid for shape conventions, PATTERNS.md for translations from other languages, and docs/spec as the normative behind both. You write in a plain text editor.
+cxc ships no LSP, no completion plugin, and no jump-to-def. cxc carries three text references instead: writing-corvid for shape conventions, PATTERNS.md for translations from other languages, and docs/spec as the normative source.
 
-Compile-time is steady. `cxc compile` runs lex → parse → resolve → lower → emit, hands over to clang, and drops a `.shape.json` sidecar next to the binary. Invariants carried at this layer include F48 end-catch-wrap, F49 pre-store invariants, F39 nullability, and F56 C-id mangling. The pre-push hook runs the full test suite, two clj-kondo surfaces, and a reflection check across every cxc namespace. The `--no-repl` flag elides the run-time inspection surface for lean-binary builds.
+`cxc compile` runs lex → parse → resolve → lower → emit, hands over to clang, and drops a `.shape.json` sidecar next to the binary. Invariants carried at this layer include F48 end-catch-wrap, F49 pre-store invariants, F39 nullability, and F56 C-id mangling. The pre-push hook runs the full test suite, two clj-kondo surfaces, and a reflection check across every cxc namespace. The `--no-repl` flag elides the run-time inspection surface for lean-binary builds.
 
-Run-time is the richest leg. Every binary opens a Unix socket at `$XDG_RUNTIME_DIR/cxc-repl-<pid>.sock` by default, carrying a **Trace capability**. The op surface decomposes into four slices:
+Every binary opens a Unix socket at `$XDG_RUNTIME_DIR/cxc-repl-<pid>.sock` by default, carrying a **Trace capability**. The op surface decomposes into four slices:
 
 ```
   REPL op surface
@@ -116,13 +115,12 @@ Run-time is the richest leg. Every binary opens a Unix socket at `$XDG_RUNTIME_D
                            swap  swap_batch  redef
   trace-recording ctrl     set_pause_on_raise  pause  resume
   shape (edit-time,        doc  browse  reflection  eval
-   client-side from              (client reads .shape.json, no binary call)
-   sidecar)
+   from sidecar)
 ```
 
-Pause-on-raise closes the last big gap. A raise used to be terminal. The atom died and took its state with it. The `set_pause_on_raise 1` toggle changes that. The F48 catch now stashes the pre-raise snapshot, suspends the atom's own_queue, and hands the REPL a coherent state to inspect, redef, and resume.
+With `set_pause_on_raise 1`, the F48 catch stashes the pre-raise snapshot, suspends the atom's own_queue, and hands the REPL a coherent state to inspect, redef, and resume. Without it, a raise runs companion-dispatch, transitions the atom to `end`, and rethrows.
 
-The payoff is in the crossovers:
+Crossovers:
 
 ```
         source             binary           live process
@@ -136,7 +134,7 @@ The payoff is in the crossovers:
          │   shape sidecar  │                   │
          │ ◄────────────────┘                   │
          │   (REPL doc / browse / reflection    │
-         │    / eval read sidecar, not binary)  │
+         │    / eval read sidecar)              │
          │                                      │
          │           trace.jsonl                │
          │ ◄────────────────────────────────────┤
@@ -149,9 +147,7 @@ The payoff is in the crossovers:
               last_error, pause-on-raise, redef)
 ```
 
-Each phase produces one artefact. The sidecar and the trace both feed back into edit-time inquiry. The shape sidecar crosses compile → edit. The trace crosses run → edit through `cxc view` and through the REPL `read` / `inspect` / `eval` / `last_error` ops.
-
-An LSP would land as another consumer of both artefacts. Shape powers the usual LSP surface (jump-to-def, completion, hover-for-type). Trace adds a second surface not covered by the usual LSP: hover-for-recent-values on a field, which-arms-fired-last-run on a transition, untested-paths overlays from `cxc coverage`. This is why edit-time looks thin today but stays manageable in practice. The authoring loop runs source → compile → run → probe → source. The probe step does the work normally done up front by an LSP, against real state rather than static guesses.
+An LSP can consume both artefacts. Shape powers the usual LSP surface (jump-to-def, completion, hover-for-type). Trace adds a second surface: hover-for-recent-values on a field, which-arms-fired-last-run on a transition, untested-paths overlays from `cxc coverage`.
 
 ## Where things live
 
@@ -172,7 +168,7 @@ An LSP would land as another consumer of both artefacts. Shape powers the usual 
 - `cxc coverage <binary> <trace.jsonl>...` prints the static-vs-fired arm diff.
 - `cxc test <fixture.edn>...` runs the EDN scenario harness (`:arms_contain`, `:arms_absent`, `:arm_count`, `:ordered_after`, `:chaos`).
 - `cxc trace-index <trace.jsonl> <op>` runs scan queries (`atom-of`, `arms-of`, `between`, `count-by-kind`, `tally-arms`).
-- REPL as a Trace capability: every binary opens an `AF_UNIX` socket at `$XDG_RUNTIME_DIR/cxc-repl-<pid>.sock` (fallback `~/.cache/cxc`, then `/tmp`) by default; opt out with `CXC_REPL=0`, elide the whole surface at compile time with `--no-repl`. Ops decompose into `query(trace-frontier)` (`atoms`, `read`, `inspect`, `restarts`, `last_error`), `append(trace, event)` (`send`, `send-typed`, `restart`, `chaos`, `swap`, `swap_batch`, `redef`), trace-recording control (`set_pause_on_raise`, `pause`, `resume` — F48 catch suspends the atom's own_queue so inspection sees the pre-raise snapshot), and client-side shape-sidecar readers (`doc`, `browse`, `reflection`, `eval`). Framing in [docs/design/trace-as-runtime-artifact.md](docs/design/trace-as-runtime-artifact.md).
+- REPL as a Trace capability: default-on `AF_UNIX` socket at `$XDG_RUNTIME_DIR/cxc-repl-<pid>.sock`, opt out with `CXC_REPL=0`, elide at compile time with `--no-repl`. Full catalogue in [docs/design/trace-as-runtime-artifact.md](docs/design/trace-as-runtime-artifact.md) and [.claude/skills/cxc/references/repl.md](.claude/skills/cxc/references/repl.md).
 - Hot-reload via `cxc_hot_reload_swap(cls, sel, dylib, sym)` plus REPL `swap`.
 - Reflection via `class_names`, `phase_names_of`, `method_names_of`.
 - References at [cli-reference.md](.claude/skills/cxc/references/cli-reference.md), [repl.md](.claude/skills/cxc/references/repl.md), [trace-review.md](.claude/skills/cxc/references/trace-review.md).

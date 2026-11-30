@@ -16,8 +16,8 @@ Already emitted into every cxc binary:
   `compiler/src/cxc/emit.clj` around the `repl-stub` block.
 - REPL socket listener at
   `$XDG_RUNTIME_DIR/cxc-repl-<pid>.sock` (falls back to
-  `~/.cache/cxc` then `/tmp`). Default-on since S0; opt out with
-  `CXC_REPL=0`; elide entirely with `cxc compile --no-repl`. The
+  `~/.cache/cxc` then `/tmp`). Default-on since S0, opt out with
+  `CXC_REPL=0`, elide entirely with `cxc compile --no-repl`. The
   full op catalogue (`query(trace-frontier)`, `append(trace, event)`,
   trace-recording control, shape sidecar readers) lives in
   `.claude/skills/cxc/references/repl.md`.
@@ -243,9 +243,9 @@ this story as `set_pause_on_raise` / `pause` / `resume` on the
 Trace capability (commit `5e92c59`). The F48 end-catch wrapper
 calls `_cxc_atom_pause_from_catch`, which stashes the pre-raise
 snapshot and `dispatch_suspend`s the atom's own_queue when the
-flag is on; the REPL can then inspect, redef, resume. See
+flag is on. The REPL can then inspect, redef, resume. See
 `docs/design/trace-as-runtime-artifact.md` §Pause-on-raise for
-the capability framing. S4 as written below stays open: the
+the capability framing. The fuller S4 design stays open: the
 Trace-cap variant has no grammar sugar, no timeout fallback, no
 per-atom side buffer, no distinct `_cxc_suspended` flag, and no
 dedicated `fault_entered` / `fault_resumed` trace events.
