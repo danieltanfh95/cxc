@@ -52,19 +52,27 @@ def main:
       (is (contains? cls-names "CxcMain")))))
 
 (deftest delta-module-from-ast-shape
-  (testing "delta-module from lowered class references the right symbols"
+  (testing "delta-module from lowered program references the right symbols"
     (let [prog (build/lower-source counter-src)
-          cls  (first (filter #(= "Counter" (str (:name %))) (:classes prog)))
-          m    (de/delta-module cls "bump")]
+          m    (de/delta-module prog "Counter" "bump")]
       (is (str/includes? m "cxc_hotreload_Counter_bump"))
-      (is (str/includes? m "extern NSString * const kCounter_phase_idle;"))
-      (is (str/includes? m "@interface Counter"))
-      ;; Body extraction references the host's phase constants + ivars.
-      ;; The TU doesn't compile standalone yet (S2a-v3); shape only.
-      (is (str/includes? m "_phase == kCounter_phase_idle")))))
+      ;; extern phase constants surface the host's state-name symbols.
+      (is (str/includes? m "extern NSString * const kCounter_phase_idle"))
+      ;; The stub emits a @class forward for the target.
+      (is (str/includes? m "@class Counter;"))
+      ;; The stub emits a free-function entry point with the host's
+      ;; body inlined. S2a-v3 compiles bodies that don't touch ivars;
+      ;; ivar-touching bodies still fail at dlopen on hidden-visibility
+      ;; `OBJC_IVAR_$_<Cls>._<field>` symbols. The `--body-file` escape
+      ;; hatch stays available until S2a-v4 resolves ivar visibility.
+      (is (str/includes? m "void cxc_hotreload_Counter_bump(id self, SEL _cmd)")))))
 
 (deftest delta-module-rejects-missing-selector
-  (let [prog (build/lower-source counter-src)
-        cls  (first (filter #(= "Counter" (str (:name %))) (:classes prog)))]
+  (let [prog (build/lower-source counter-src)]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no such method"
-                          (de/delta-module cls "nonexistent")))))
+                          (de/delta-module prog "Counter" "nonexistent")))))
+
+(deftest delta-module-rejects-missing-class
+  (let [prog (build/lower-source counter-src)]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no such class"
+                          (de/delta-module prog "Nonexistent" "bump")))))

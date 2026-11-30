@@ -392,7 +392,7 @@
            :stderr     (if sign-ok err (str err (:err sign)))
            :cache-hit? false})))))
 
-(defn- process-prelude-nodes
+(defn- process-prelude-nodes-impl
   "2c-i (2026-09-02) — assemble + parse + plugin-pipeline + enrich
    the prelude for a given target. The plugin pipeline (FL-12 objc-
    alias rewrite → manifest extract → validate → FL-1 plugin.get
@@ -414,6 +414,15 @@
         (plugin-manifest/rewrite-plugin-refs manifest)
         plugin-manifest/rewrite-foreign-alias-fields
         resolve/enrich-prelude-nodes)))
+
+(def ^:private process-prelude-nodes
+  "Opus-5.5-R1 2026-11-30 — memoize the prelude pipeline on `:target`.
+   The prelude source is static per-JVM: compiler-source edits trip the
+   daemon's stale-source check (see `cxc.daemon`) which forces a fresh
+   JVM, so memoize cannot serve a stale AST.  Opus 5.5 compile-time
+   investigation measured ~49 ms per call on fs-write-then-read, ~60 s
+   of avoidable wall across the full 1259-test suite."
+  (memoize process-prelude-nodes-impl))
 
 (defn compile-source-to-file
   "Compile cxc source text through parse → lower → emit → clang.

@@ -108,7 +108,7 @@
                                                       (:classes prog))})))
         delta-src (if body-file
                     (delta-emit/delta-module-raw cls-name sel-name (slurp body-file))
-                    (delta-emit/delta-module cls sel-name))
+                    (delta-emit/delta-module prog cls-name sel-name))
         base      (-> source-path io/file .getName
                       (str/replace #"\.cxc$" "")
                       (str "." cls-name "." (delta-emit/sanitize-sel sel-name)))

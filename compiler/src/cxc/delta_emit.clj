@@ -68,39 +68,76 @@
   [cls sel-name]
   (first (filter #(= sel-name (str (:selector %))) (:methods cls))))
 
+(defn- forward-class-decls
+  "`@class A; @class B;` lines for every atom class in the program,
+   skipping `cls` itself.  Needed when the method body sends messages
+   to other atom types."
+  [prog cls]
+  (let [self-name (str (:name cls))
+        names     (->> (:classes prog)
+                       (map (comp str :name))
+                       (remove #(= self-name %))
+                       distinct)]
+    (str/join "\n" (map #(str "@class " % ";") names))))
+
+(def ^:private trace-macro-shim
+  "CXC_TRACE / CXC_TRACE_EX no-op defines.  Host's `.m` guards these
+   under `#ifdef CXC_TRACE_ENABLED` with the real event emitter in the
+   positive branch and a void-cast in the negative; the delta always
+   takes the no-op path so method bodies compile without pulling in
+   the host's trace runtime symbols."
+  (str "#define CXC_TRACE(kind, sender, target, msg) "
+       "((void)(sender), (void)(target), (void)(msg))\n"
+       "#define CXC_TRACE_EX(kind, sender, target, msg, extra) "
+       "((void)(sender), (void)(target), (void)(msg), (void)(extra))\n"))
+
 (defn delta-module
-  "Assemble a delta `.m` string from a lowered class AST.  Emits
-   the host's @interface (for ivar access + selector dispatch
-   type-check), extern decls for every phase constant (dyld binds
-   at dlopen so pointer-eq phase guards keep working), and the
-   method body extracted via `emit/emit-method-body`.  The free
-   function `cxc_hotreload_<Cls>_<sel>` is the IMP's entry point.
+  "Assemble a delta `.m` string from a lowered program + target class.
+   Emits a free function with the host's method body inlined, plus
+   extern decls for phase constants and forward declarations for
+   peer atom classes.
 
-   `cls` is a lowered class node (what emit.clj consumes).
-   `sel-name` is the C-level selector (e.g. `\"bump\"`).
+   S2a-v3 gap (2026-11-30).  Clang compiles the host's `OBJC_IVAR_$_
+   <Cls>._<field>` symbols with hidden visibility, which no linker
+   flag reliably promotes to the dynamic symbol table.  A delta that
+   references ivars via `self->_n` emits an undefined
+   `OBJC_IVAR_$_Counter._n` at link time; dlopen fails flat-namespace
+   lookup because the host does not export that symbol.  Bodies that
+   touch ivars still need `--body-file` with a hand-written KVC or
+   objc-runtime-API variant; a proper fix (S2a-v4) is either a
+   source-level rewrite that converts `_n` → `object_getIvar` calls
+   or a build-side change that puts every ivar symbol into the host's
+   export table.  The current `delta-module` ships the un-transformed
+   body behind a stub header that will fail-loud on bodies that
+   touch ivars, pointing callers to the --body-file escape hatch.
 
-   Returns the delta source as a string.  Throws when the class has
-   no method matching `sel-name`.
-
-   Non-goals this slice: multi-method deltas, cross-class references
-   (callouts to other atom classes), typed arg selectors.  Each is a
-   separate follow-on; the current emission runs any zero-arg
-   selector whose body touches only its own atom's ivars + phase."
-  [cls sel-name]
-  (let [cls-name  (str (:name cls))
-        method    (find-method cls sel-name)
-        _         (when-not method
-                    (throw (ex-info "no such method on class"
-                                    {:class cls-name :selector sel-name})))
-        sym       (hotreload-symbol cls-name sel-name)
-        iface     (emit/emit-interface cls)
-        externs   (or (emit/emit-phase-constants-extern cls) "")
-        body      (emit/emit-method-body method)]
+   `prog` is the lowered program (from `cxc.build/lower-source`).
+   `cls-name` is the user-source class name.
+   `sel-name` is the C-level selector (e.g. `\"bump\"`)."
+  [prog cls-name sel-name]
+  (let [cls      (first (filter #(= cls-name (str (:name %))) (:classes prog)))
+        _        (when-not cls
+                   (throw (ex-info (str "no such class: " cls-name)
+                                   {:available (mapv (comp str :name)
+                                                     (:classes prog))})))
+        method   (find-method cls sel-name)
+        _        (when-not method
+                   (throw (ex-info "no such method on class"
+                                   {:class cls-name :selector sel-name})))
+        sym      (hotreload-symbol cls-name sel-name)
+        externs  (or (emit/emit-phase-constants-extern cls) "")
+        forwards (forward-class-decls prog cls)
+        body     (emit/emit-method-body method)]
     (str "// hot-reload delta — target -[" cls-name " " sel-name "]\n"
          "// Entry point: " sym "\n"
+         "// S2a-v3 slice: zero-ivar bodies compile; ivar access blocked\n"
+         "// on hidden-visibility `OBJC_IVAR_$_<Cls>._<field>` symbols\n"
+         "// — see `--body-file` for the hand-written escape hatch.\n"
          header
+         trace-macro-shim "\n"
          (when (seq externs) (str externs "\n\n"))
-         iface "\n\n"
+         forwards "\n\n"
+         "@class " cls-name ";\n\n"
          "void " sym "(id self, SEL _cmd) {\n"
          body
          "\n}\n")))

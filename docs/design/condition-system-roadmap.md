@@ -106,36 +106,57 @@ so a future delta's `extern` decls resolve to the host's pinned
 pointers at dlopen. `emit/emit-interface`, `emit/emit-method-body`,
 `emit/emit-phase-constants-extern` exposed as public helpers.
 
-**S2a-v3, open.** Lift the method body out of the lowered IR so
-`cxc hot-reload` without `--body-file` produces a dylib for
-arbitrary bodies. Blocked on a sidecar ABI header pipeline: the
-host's method body references prelude types (`_Cxc_Optional_T`,
-atom state structs), runtime helpers (`_cxc_state_commit`,
-`_cxc_atom_register`), and trace macros (`CXC_TRACE_EX`) which
-need to be visible in the delta TU. Options sketched:
-(a) emit a per-compile `<binary>.cxc-abi.h` sidecar that captures
-every pre-implementation declaration, delta `#include`s it;
-(b) gate the `.m`'s @implementation blocks, `main()`, and
-non-static definitions behind `#ifndef CXC_DELTA_MODE` so the
-delta `#include`s the host `.m` directly; (c) class-rename clone
-with ivar-layout matching. (a) is the cleanest refactor.
+**S2a-v3, partially shipped.** `delta-module` lifts the host
+method body out of the lowered IR and emits a free-function entry
+point with the body inlined, plus `extern` phase-constant decls
+and `@class` forwards for peer atoms. Zero-ivar bodies compile and
+dlopen clean. `cxc.hot-reload-test` covers the shape.
 
-**S2b, next.** Extend `compiler/src/cxc/daemon.clj` with
-`cmd: watch-start {src_dir, binary_pid}` and `cmd: watch-stop`.
-One-level file watch via `java.nio.file.WatchService`, no
-recursive walk.
+**Known gap.** Clang compiles the host's `OBJC_IVAR_$_<Cls>._<field>`
+symbols with hidden visibility. No linker flag reliably promotes
+these to the dynamic symbol table (`-Wl,-export_dynamic` and
+`-fvisibility=default` both leave them hidden). A delta body that
+touches `self->_field` emits an undefined ivar symbol at link, and
+dlopen fails flat-namespace lookup at load time. Bodies that read
+or write ivars still need `--body-file` with hand-written
+`object_getIvar` / KVC. The `--body-file` escape hatch stays live.
 
-**S2c.** AST diff against the last successful compile, identify
-the changed method set, drive `cxc hot-reload` per changed method,
-open the binary's REPL socket, send `swap_batch`, report dlerror /
-method-not-found back.
+**S2a-v4, open.** Resolve the ivar visibility blocker. Options:
+(a) source-level rewrite that converts `self->_n` into
+`object_getIvar` / `object_setIvar` calls on class-level `Ivar`
+handles resolved via `class_getInstanceVariable` at delta load;
+(b) `-Wl,-exported_symbol_list` with the host's ivar names explicitly
+promoted, kept in sync with the lowered class AST;
+(c) class-rename clone that duplicates the host's ivar layout so
+the delta carries its own ivar symbols. (a) is portable and does
+not require linker-side cooperation.
 
-**S2d.** `compiler/tools/cxc-hotreload-save.bb` as the editor hook.
+**S2b, shipped.** `compiler/src/cxc/daemon.clj` carries
+`cmd: watch-start {dir}`, `cmd: watch-events {id}`, `cmd:
+watch-stop {id}` over NDJSON on the daemon socket. One-level
+`java.nio.file.WatchService`, no recursive walk. Unit-tested in
+`cxc.daemon-test`.
 
-**Success criterion.** Edit an observation body in a `.cxc` file,
-save, next observation read from the running binary returns the
-new value. Existing atom state preserved. Covers arm body,
-observation body, invariant body. One dlerror path exercised.
+**S2c, shipped.** `compiler/src/cxc/hot_reload_watch.clj` with
+`cxc hot-reload-watch <source.cxc> <class> <selector> <pid>
+--body-file <body.c>`. Watches the body file, rebuilds the delta
+dylib on change, resolves the REPL socket under
+`$XDG_RUNTIME_DIR` / `~/.cache/cxc` / `/tmp`, sends `swap` on each
+hit. Auto-extraction from source awaits S2a-v4.
+
+**S2d, shipped.** `compiler/tools/cxc-hotreload-smoke.sh` drives
+the end-to-end pipeline against a live Counter atom. Covers the
+`--body-file` arm body swap plus three dlerror arms:
+rc=-1 (bogus dylib), rc=-2 (missing symbol), rc=-3 (unknown
+class). Observation body and invariant body coverage lifts out
+when S2a-v4 unblocks auto-extraction.
+
+**Success criterion.** Edit a body in a `.cxc` file, save, next
+observation read from the running binary returns the new value.
+Existing atom state preserved. Currently met through `--body-file`
+on arm bodies; observation and invariant bodies compile the same
+way at the lowering level but need S2a-v4 before the no-body-file
+flow covers them.
 
 ### S3 — Typed send and typed restart
 

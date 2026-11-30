@@ -13,9 +13,7 @@
    `~/.cache/cxc/cxc-repl-<pid>.sock`, then `/tmp/cxc-repl-<pid>.sock`.
 
    Exit vocabulary: 0 clean stop (SIGINT), 1 setup error, 2 bad usage."
-  (:require [clojure.data.json :as json]
-            [clojure.java.io :as io]
-            [clojure.java.shell :as shell]
+  (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [cxc.delta-emit :as delta-emit]
             [cxc.hot-reload :as hot-reload])
@@ -89,7 +87,7 @@
 (defn- build-and-swap!
   "Compile the delta for the current body file, send :swap to the REPL.
    Returns {:ok? :dylib :repl-resp :error}."
-  [source-path cls sel pid body-file out-dir sock-path]
+  [source-path cls sel _pid body-file out-dir sock-path]
   (try
     (let [out-file (hot-reload/run-build
                      source-path cls sel out-dir body-file)

@@ -144,4 +144,30 @@ say "n after  delta-bump: $N_POST_SWAP_AFTER"
 grep -q "cxc-hotreload-smoke: delta bump" "$WORK/stderr.log" \
   || fail "delta stderr marker never fired. see $WORK/stderr.log"
 
+# Step 8: error path. A bogus dylib path trips dlopen; the REPL surfaces
+# `error:swap:rc=-1`.  Covers `cxc_hot_reload_swap`'s -1 return code so
+# a regression that silently returns 0 on a broken dlopen fails loud.
+say "error path: swap with bogus dylib"
+ERR_RESP=$(printf 'swap Counter bump /no/such/path.dylib cxc_hotreload_Counter_bump\n' \
+  | nc -U "$SOCK")
+[ "$ERR_RESP" = "error:swap:rc=-1" ] \
+  || fail "expected error:swap:rc=-1 for bogus dylib, got '$ERR_RESP'"
+
+# Step 9: error path for dlsym miss. Real dylib, non-existent symbol →
+# rc=-2.  Covers the dlsym branch; a regression that resolves NULL and
+# returns 0 would fail here.
+say "error path: swap with non-existent symbol"
+MISS_RESP=$(printf 'swap Counter bump %s no_such_symbol_in_delta\n' "$DYLIB" \
+  | nc -U "$SOCK")
+[ "$MISS_RESP" = "error:swap:rc=-2" ] \
+  || fail "expected error:swap:rc=-2 for missing symbol, got '$MISS_RESP'"
+
+# Step 10: error path for unknown class. rc=-3. Covers objc_getClass
+# miss.
+say "error path: swap against unknown class"
+CLS_RESP=$(printf 'swap NoSuchClass bump %s cxc_hotreload_Counter_bump\n' "$DYLIB" \
+  | nc -U "$SOCK")
+[ "$CLS_RESP" = "error:swap:rc=-3" ] \
+  || fail "expected error:swap:rc=-3 for unknown class, got '$CLS_RESP'"
+
 say "smoke PASS"
