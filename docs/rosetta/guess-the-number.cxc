@@ -14,9 +14,8 @@ def main:
     -> init
         secret => random.below(100) ?? 0
         console.write("Guess 0-99:")
-        self :> start
 
-    init <: start -> playing
+    init -> playing
         self :> ask
 
     playing <: ask -> playing

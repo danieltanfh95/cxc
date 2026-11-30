@@ -10,9 +10,8 @@ def main:
 
     -> init
         src => fs.open_read_bytes("input.bin")
-        self :> start
 
-    init <: start -> reading
+    init -> reading
 
     reading <: src.read_done(data: Bytes) -> end
         console.write(data.base64())

@@ -27,9 +27,8 @@ def main:
         pipe => Pipe(
             src: fs.open_read("input.txt"),
             dst: fs.open_write("output.txt"))
-        self :> start
 
-    init <: start -> running
+    init -> running
 
     running <: pipe.done(bytes: Int!) -> end
         console.write("copied " + bytes.to_string() + " bytes")

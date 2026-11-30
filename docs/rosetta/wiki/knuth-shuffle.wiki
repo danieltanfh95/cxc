@@ -7,10 +7,12 @@ def main:
     use console: Console
     use random: Random
 
-    pool:   List of Int! = []
-    result: List of Int! = []
+    pool:   List of Int!
+    result: List of Int!
 
     -> seeding
+        pool   => []
+        result => []
         self :> seed(1)
 
     seeding <: seed(i: Int):

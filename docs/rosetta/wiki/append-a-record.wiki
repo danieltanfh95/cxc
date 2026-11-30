@@ -10,9 +10,8 @@ def main:
 
     -> init
         log => fs.open_append("records.txt")
-        self :> start
 
-    init <: start -> writing
+    init -> writing
         log :> write("alice:42\n")
 
     writing <: log.write_done -> closing

@@ -8,7 +8,7 @@ def Move:
 
 def main:
     use console: Console
-    stack: List of Move! = []
+    stack: List of Move!
 
     top :- Move!
         self.stack.at(self.stack.count() - 1) ?? Move(0, "", "", "")
@@ -17,7 +17,7 @@ def main:
         self.stack.slice(0, self.stack.count() - 1)
 
     -> running
-        stack => self.stack.append(Move(3, "A", "C", "B"))
+        stack => [Move(3, "A", "C", "B")]
         self :> step
 
     running <: step:

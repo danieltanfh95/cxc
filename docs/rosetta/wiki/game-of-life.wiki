@@ -14,9 +14,12 @@ def Cell:
     y: Int!
 
 def Ticker(ticks: Int!):
-    count: Int! = 0
+    count: Int!
 
-    -> running
+    -> init
+        count => 0
+
+    init -> running
 
     running <: step:
         |:  self.count >= self.ticks -> end
@@ -26,11 +29,16 @@ def Ticker(ticks: Int!):
             :> tick(n: self.count + 1)
 
 def Grid(width: Int!, height: Int!):
-    alive_cells: Set of Cell = []
+    alive_cells: Set of Cell
+    offsets: List of Cell
 
-    offsets: List of Cell = [Cell(-1, -1), Cell(0, -1), Cell(1, -1),
-                             Cell(-1,  0),              Cell(1,  0),
-                             Cell(-1,  1), Cell(0,  1), Cell(1,  1)]
+    -> init
+        alive_cells => []
+        offsets     => [Cell(-1, -1), Cell(0, -1), Cell(1, -1),
+                        Cell(-1,  0),              Cell(1,  0),
+                        Cell(-1,  1), Cell(0,  1), Cell(1,  1)]
+
+    init -> running
 
     alive(x: Int!, y: Int!) :- self.alive_cells.contains(Cell(x, y))
 
@@ -44,8 +52,6 @@ def Grid(width: Int!, height: Int!):
         range(self.width).seq().fold(self.alive_cells.empty(), (sx, x) =>
             range(self.height).seq().fold(sx, (sy, y) =>
                 ||: self.next_cell(x, y) : sy.insert(Cell(x, y)) |?: sy))
-
-    -> running
 
     running <: stamp(cells: Set of Cell, at_x: Int!, at_y: Int!) -> running
         alive_cells => cells.seq().fold(self.alive_cells,
@@ -71,15 +77,15 @@ def main:
     ticker: Ticker
     g:      Grid
     v:      View
-    glider: Set of Cell  = [Cell(1, 0), Cell(2, 1), Cell(0, 2), Cell(1, 2), Cell(2, 2)]
+    glider: Set of Cell
 
     -> init
         ticker => Ticker(20)
         g      => Grid(12, 12)
         v      => View()
-        self :> start
+        glider => [Cell(1, 0), Cell(2, 1), Cell(0, 2), Cell(1, 2), Cell(2, 2)]
 
-    init <: start -> running
+    init -> running
         |> g.stamp(cells: self.glider, at_x: 1, at_y: 1)
         |> ticker.step()
 

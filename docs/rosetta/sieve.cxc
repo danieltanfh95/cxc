@@ -2,10 +2,12 @@
 
 def main:
     use console: Console
-    candidates: List of Int! = []
-    primes:     List of Int! = []
+    candidates: List of Int!
+    primes:     List of Int!
 
     -> seeding
+        candidates => []
+        primes     => []
         self :> seed(2)
 
     seeding <: seed(i: Int):

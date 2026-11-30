@@ -6,9 +6,8 @@ def main:
 
     -> init
         text => "racecar"
-        self :> start
 
-    init <: start -> running
+    init -> running
         self :> check(0)
 
     running <: check(i: Int):
