@@ -11,10 +11,10 @@
 #     lowers unaffected
 
 def plugin:
-    name:    String!       = "hello-plugin"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                          max: SemVer(2, 0, 0))
+    name    : String!       :- "hello-plugin"
+    version : SemVer!       :- SemVer(0, 1, 0)
+    compat  : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                            max: SemVer(2, 0, 0))
 
 def main:
     use console: Console

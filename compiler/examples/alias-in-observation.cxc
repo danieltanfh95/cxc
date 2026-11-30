@@ -1,5 +1,5 @@
 def Formatter:
-    kind: String = "default"
+    kind : String :- "default"
 
     label(prefix: String, value: Int) :- String
         alias head :- "[" + kind + "] " + prefix

@@ -1,7 +1,10 @@
 def Counter(initial: Int = 0):
-    raw_n: Int = initial
+    raw_n: Int
 
     n :- raw_n
+
+    -> init
+        raw_n => initial
 
 def main:
     use console: Console

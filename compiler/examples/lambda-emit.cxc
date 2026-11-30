@@ -1,16 +1,21 @@
 def Sink:
     use console: Console
-    n: Int = 0
+    n: Int
 
-    -> ready
+    -> init
+        n => 0
+    init -> ready
 
     ready <: pulse -> ready
         n => n + 1
         console.write((n + 1).to_string())
 
 def main:
-    xs: List of Int = [10, 20, 30]
-    s:  Sink        = Sink()
+    xs: List of Int
+    s:  Sink
 
-    -> running
+    -> init
+        xs => [10, 20, 30]
+        s  => Sink()
+    init -> running
         xs.for_each(_x => |> s.pulse())

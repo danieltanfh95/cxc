@@ -15,10 +15,10 @@
 #     42
 
 def plugin Libc:
-    name:    String!       = "plugin-auto-wrapper"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                          max: SemVer(2, 0, 0))
+    name    : String!       :- "plugin-auto-wrapper"
+    version : SemVer!       :- SemVer(0, 1, 0)
+    compat  : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                            max: SemVer(2, 0, 0))
 
     foreign "libc":
         symbol "puts" as puts_(line: String!) -> Int
@@ -26,8 +26,10 @@ def plugin Libc:
 
 def main:
     use console: Console
-    libc: Libc = Libc()
+    libc: Libc
 
-    -> ready
+    -> init
+        libc => Libc()
+    init -> ready
         libc.puts_("hello via auto-wrapper")
         console.write((libc.abs_(-42)).to_string())

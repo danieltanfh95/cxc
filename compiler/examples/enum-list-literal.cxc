@@ -5,13 +5,17 @@ def JsonValue:
     case list_v(items: List of JsonValue)
 
 def R:
-    xs: List of JsonValue = [JsonValue.int_v(v: 1), JsonValue.int_v(v: 2), JsonValue.int_v(v: 3)]
-    -> running
+    xs: List of JsonValue
+    -> init
+        xs => [JsonValue.int_v(v: 1), JsonValue.int_v(v: 2), JsonValue.int_v(v: 3)]
+    init -> running
 
 def main:
     use console: Console
-    r: R! = R()
-    -> running
+    r: R!
+    -> init
+        r => R()
+    init -> running
         let a: JsonValue = JsonValue.list_v(items: r.xs)
         a:
             <: null_v:

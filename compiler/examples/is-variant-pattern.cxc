@@ -4,10 +4,13 @@ def Msg:
 
 def R:
     use console: Console
-    a: Msg = Msg.text(s: "hi from A3")
-    b: Msg = Msg.ping
+    a: Msg
+    b: Msg
 
-    -> ready
+    -> init
+        a => Msg.text(s: "hi from A3")
+        b => Msg.ping
+    init -> ready
 
     ready <: probe_text -> ready
         |: a is .text(let s)
@@ -20,8 +23,10 @@ def R:
     -> done
 
 def main:
-    r: R = R()
-    -> running
+    r: R
+    -> init
+        r => R()
+    init -> running
         |> r.probe_text()
         |> r.probe_ping()
     -> end

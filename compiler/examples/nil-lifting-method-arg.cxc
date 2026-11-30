@@ -1,9 +1,11 @@
 def Doubler:
-    factor: Int! = 2
+    factor: Int!
 
     scale(x: Int) :- x * factor
 
-    -> ready
+    -> init
+        factor => 2
+    init -> ready
 
 def main:
     use console: Console

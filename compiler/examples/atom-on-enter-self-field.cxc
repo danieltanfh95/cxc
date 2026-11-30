@@ -1,10 +1,13 @@
 def Player:
-    max_hp: Int = 30
-    raw_hp: Int = 0
+    max_hp: Int
+    raw_hp: Int
 
     hp :- raw_hp
 
-    -> alive
+    -> init
+        max_hp => 30
+        raw_hp => 0
+    init -> alive
         raw_hp => max_hp
 
 def main:

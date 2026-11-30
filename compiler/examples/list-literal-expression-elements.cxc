@@ -3,13 +3,17 @@ def Foo(k: Int!):
     -> running
 
 def R:
-    xs: List of Int = [-1, 0 - 7, Foo(k: 3).scale, 42]
-    -> running
+    xs: List of Int
+    -> init
+        xs => [-1, 0 - 7, Foo(k: 3).scale, 42]
+    init -> running
 
 def main:
     use console: Console
-    r: R! = R()
-    -> running
+    r: R!
+    -> init
+        r => R()
+    init -> running
         console.write((r.xs.at(0) ?? 0).to_string())
         console.write((r.xs.at(1) ?? 0).to_string())
         console.write((r.xs.at(2) ?? 0).to_string())

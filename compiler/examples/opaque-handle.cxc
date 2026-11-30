@@ -4,21 +4,23 @@
 # does not have to dlopen anything for the alias to be usable.
 
 def plugin:
-    name:    String!       = "opaque_handle_demo"
-    version: SemVer!       = SemVer(0, 1, 0)
-    compat:  VersionRange! = VersionRange(min: SemVer(1, 0, 0),
-                                          max: SemVer(2, 0, 0))
+    name    : String!       :- "opaque_handle_demo"
+    version : SemVer!       :- SemVer(0, 1, 0)
+    compat  : VersionRange! :- VersionRange(min: SemVer(1, 0, 0),
+                                            max: SemVer(2, 0, 0))
 
     foreign "opaque_demo":
         opaque_handle "NSImage" as Image
 
 def Holder:
     use console: Console
-    img: Image = nil
+    img: Image
 
     pass() :- 42
 
-    -> idle
+    -> init
+        img => nil
+    init -> idle
         console.write((self.pass()).to_string())
 
     -> end

@@ -1,8 +1,10 @@
 def R:
-    xs: List of Int = [1, 2]
+    xs: List of Int
     m: Map of (String, Int)
     s: Set of String
-    -> idle
+    -> init
+        xs => [1, 2]
+    init -> idle
     idle <: wipe -> ready
         xs => xs.empty()
         m => m.empty()
@@ -11,8 +13,10 @@ def R:
 
 def main:
     use console: Console
-    r: R! = R()
-    -> running
+    r: R!
+    -> init
+        r => R()
+    init -> running
         |> r.wipe()
         console.write(r.xs.count.to_string())
         console.write(r.m.count.to_string())

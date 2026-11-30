@@ -1,10 +1,13 @@
 def main:
     use console: Console
-    rng: Random = Random()
+    rng: Random
 
-    pick: Int = 99
+    pick: Int
 
-    -> running
+    -> init
+        rng  => Random()
+        pick => 99
+    init -> running
         self :> stop
 
     -> end

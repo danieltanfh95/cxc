@@ -3,13 +3,17 @@ def Thing:
     case beta(v: Int!)
 
 def R:
-    xs: List of Thing = [Thing.alpha, Thing.beta(v: 7), Thing.beta(v: 42)]
-    -> running
+    xs: List of Thing
+    -> init
+        xs => [Thing.alpha, Thing.beta(v: 7), Thing.beta(v: 42)]
+    init -> running
 
 def main:
     use console: Console
-    r: R! = R()
-    -> running
+    r: R!
+    -> init
+        r => R()
+    init -> running
         let t: Thing = r.xs.at(1) ?? Thing.alpha
         t:
             <: alpha:

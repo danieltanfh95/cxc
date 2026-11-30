@@ -2,7 +2,7 @@ def Boom:
     msg: String
 
 def Wrapper:
-    label: String! = "fallback"
+    label: String!
 
     might_fail() :- Int
         raise Boom(msg: label)
@@ -13,13 +13,17 @@ def Wrapper:
             -1
         "x=" + x.to_string()
 
-    -> ready
+    -> init
+        label => "fallback"
+    init -> ready
 
 def main:
     use console: Console
-    w: Wrapper = Wrapper()
+    w: Wrapper
 
-    -> running
+    -> init
+        w => Wrapper()
+    init -> running
         console.write((w.summary()).to_string())
 
     -> end

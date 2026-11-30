@@ -1,12 +1,15 @@
 def Gauge:
-    raw_value: Int = 3
-    max:       Int = 5
+    raw_value: Int
+    max:       Int
 
     value :- raw_value
 
     |: raw_value <= max
 
-    -> alive
+    -> init
+        raw_value => 3
+        max       => 5
+    init -> alive
         |> self.bump()
         |> self.bump()
         |> self.bump()

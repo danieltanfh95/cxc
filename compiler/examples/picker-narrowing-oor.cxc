@@ -1,10 +1,15 @@
 def Age(value: Int):
-    raw_value: Int = value
+    raw_value: Int
 
     value :- raw_value
 
+    |: 0 <= value
+    |: value <= 150
     |: 0 <= raw_value
     |: raw_value <= 150
+
+    -> init
+        raw_value => value
 
 def main:
     use console: Console

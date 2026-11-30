@@ -9,11 +9,14 @@ def Emitter:
 
 def main:
     use console: Console
-    source: Emitter = Emitter()
+    source: Emitter
 
-    last_n: Int = 0
+    last_n: Int
 
-    -> running
+    -> init
+        source => Emitter()
+        last_n => 0
+    init -> running
 
     -> end
         console.write(last_n.to_string())

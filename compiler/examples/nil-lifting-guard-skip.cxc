@@ -1,19 +1,23 @@
 def Probe:
-    n: Int = 42
+    n: Int
 
     get_n() :- n
 
-    -> running
+    -> init
+        n => 42
+    init -> running
 
     running <: tick -> running
         :> fired
 
 def main:
     use console: Console
-    live: Probe = Probe()
-    dead: Probe = nil
+    live: Probe
+    dead: Probe
 
-    -> waiting
+    -> init
+        live => Probe()
+    init -> waiting
         |> live.tick()
 
     # First arm: `dead` is nil, so `dead.get_n()` returns nil-envelope;

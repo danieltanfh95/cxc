@@ -2,18 +2,22 @@ def MyError:
     msg: String
 
 def R:
-    n: Int! = 0
+    n: Int!
     |: n < 3 as MyError(msg: "boom")
 
-    -> running
+    -> init
+        n => 0
+    init -> running
 
     running <: pulse -> running
         n => n + 1
 
 def main:
     use console: Console
-    r: R = R()
-    -> running
+    r: R
+    -> init
+        r => R()
+    init -> running
         |> r.pulse()
         |> r.pulse()
         |> r.pulse()

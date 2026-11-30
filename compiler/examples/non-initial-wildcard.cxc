@@ -1,9 +1,11 @@
 def Machine:
-    raw_n: Int = 0
+    raw_n: Int
 
     n :- raw_n
 
-    -> ready
+    -> init
+        raw_n => 0
+    init -> ready
         |> self.arm()
         |> self.fire()
 

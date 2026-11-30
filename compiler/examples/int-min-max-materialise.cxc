@@ -1,12 +1,17 @@
 def R:
-    a: Int! = 7
-    b: Int! = 3
-    -> running
+    a: Int!
+    b: Int!
+    -> init
+        a => 7
+        b => 3
+    init -> running
 
 def main:
     use console: Console
-    r: R! = R()
-    -> running
+    r: R!
+    -> init
+        r => R()
+    init -> running
         console.write((r.a.min(r.b)).to_string())
         console.write((r.a.max(r.b)).to_string())
         console.write(((0 - 5).abs()).to_string())

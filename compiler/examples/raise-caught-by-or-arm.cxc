@@ -9,8 +9,10 @@ def R:
 
 def main:
     use console: Console
-    r: R = R()
-    -> running
+    r: R
+    -> init
+        r => R()
+    init -> running
         |> r.pulse()
         or MyError(msg: let m):
             console.write(m.to_string())

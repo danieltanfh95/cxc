@@ -5,12 +5,15 @@ def Child:
         :> finished
 
 def Parent:
-    child:    Child = Child()
-    raw_hits: Int   = 0
+    child:    Child
+    raw_hits: Int
 
     hits :- raw_hits
 
-    -> alive
+    -> init
+        child    => Child()
+        raw_hits => 0
+    init -> alive
 
     alive <: child.finished -> alive
         |: child is nil
@@ -19,9 +22,11 @@ def Parent:
 
 def main:
     use console: Console
-    home: Parent = Parent()
+    home: Parent
 
-    -> running
+    -> init
+        home => Parent()
+    init -> running
         |> home.child.die()
 
     running <: home.ok -> end

@@ -1,9 +1,11 @@
 def Counter:
-    raw_n: Int = 0
+    raw_n: Int
 
     n :- raw_n
 
-    -> alive
+    -> init
+        raw_n => 0
+    init -> alive
         |> self.bump()
         |> self.bump()
 

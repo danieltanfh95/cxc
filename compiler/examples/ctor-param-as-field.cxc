@@ -1,7 +1,9 @@
 def Counter(start: Int!):
-    n: Int! = start
+    n: Int!
 
-    -> running
+    -> init
+        n => start
+    init -> running
 
     running <: bump -> running
         |: n < start + 3
@@ -9,9 +11,11 @@ def Counter(start: Int!):
 
 def main:
     use console: Console
-    c: Counter = Counter(start: 10)
+    c: Counter
 
-    -> running
+    -> init
+        c => Counter(start: 10)
+    init -> running
         |> c.bump()
         |> c.bump()
         |> c.bump()

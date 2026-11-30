@@ -1,9 +1,11 @@
 def Counter:
-    n: Int = 42
+    n: Int
 
     get_n() :- n
 
-    -> ready
+    -> init
+        n => 42
+    init -> ready
 
 def main:
     use console: Console

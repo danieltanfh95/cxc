@@ -1,9 +1,11 @@
 def Counter:
-    raw_n: Int = 0
+    raw_n: Int
 
     n :- raw_n
 
-    -> alive
+    -> init
+        raw_n => 0
+    init -> alive
         |> self.add(by: 5)
         |> self.add(by: 10)
         |> self.add(by: 3)

@@ -1,10 +1,13 @@
 def main:
     use console: Console
-    input: TestKeyboardInput = TestKeyboardInput(events: 3)
+    input: TestKeyboardInput
 
-    count: Int = 0
+    count: Int
 
-    -> running
+    -> init
+        input => TestKeyboardInput(events: 3)
+        count => 0
+    init -> running
 
     -> end
         console.write(count.to_string())

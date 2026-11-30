@@ -6,17 +6,19 @@
 # conformances land in later slices.
 
 def Garden:
-    plot_count: Int! = 9
-    seed:       Int! = 42
-    name:       String! = "home"
+    plot_count : Int!    :- 9
+    seed       : Int!    :- 42
+    name       : String! :- "home"
 
 def Counter:
-    n: Int! = 0
+    n: Int!
 
     doubled() :- self.n * 2
     label()   :- "counter"
 
-    -> running
+    -> init
+        n => 0
+    init -> running
     -> end
 
 def main:

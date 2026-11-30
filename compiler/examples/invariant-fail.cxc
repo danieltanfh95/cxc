@@ -1,13 +1,16 @@
 def Gauge:
-    raw_value: Int = 200
-    max:       Int = 100
+    raw_value: Int
+    max:       Int
 
     value :- raw_value
 
     |: raw_value >= 0
     |: raw_value <= max
 
-    -> running
+    -> init
+        raw_value => 200
+        max       => 100
+    init -> running
 
     -> end
 

@@ -1,11 +1,14 @@
 def Counter:
-    raw_n:     Int      = 3
-    raw_other: Counter  = nil
+    raw_n:     Int
+    raw_other: Counter
 
     n     :- raw_n
     other :- raw_other
 
-    -> running
+    -> init
+        raw_n     => 3
+        raw_other => nil
+    init -> running
 
     -> end
 

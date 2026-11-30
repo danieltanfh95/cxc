@@ -1,8 +1,10 @@
 def main:
     use console: Console
-    n: Int = 0
+    n: Int
 
-    -> running
+    -> init
+        n => 0
+    init -> running
         |> self.bump(by: 10)
         |> self.bump(by: 5)
         |> self.stop()

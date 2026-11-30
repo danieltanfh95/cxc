@@ -1,20 +1,27 @@
 def Emitter(seed: Int!):
-    val: Int! = seed
+    val: Int!
 
-    -> running
+    -> init
+        val => seed
+    init -> running
         :> beep(v: val)
 
     -> end
 
 def main:
     use console: Console
-    clock: Clock = Clock()
+    clock: Clock
 
-    xs: List of Emitter = [Emitter(seed: 10), Emitter(seed: 20)]
-    total: Int! = 0
-    bound_ticks: Int! = 0
+    xs: List of Emitter
+    total: Int!
+    bound_ticks: Int!
 
-    -> running
+    -> init
+        clock       => Clock()
+        xs          => [Emitter(seed: 10), Emitter(seed: 20)]
+        total       => 0
+        bound_ticks => 0
+    init -> running
 
     -> end
         console.write(total.to_string())

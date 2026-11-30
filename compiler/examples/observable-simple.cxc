@@ -1,7 +1,10 @@
 def Sensor(x: Int = 21):
-    raw: Int = x
+    raw: Int
 
     doubled :- raw + raw
+
+    -> init
+        raw => x
 
 def main:
     use console: Console

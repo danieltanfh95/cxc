@@ -1,6 +1,6 @@
 def V:
-    x: Int = 1
-    y: Int = 2
+    x : Int :- 1
+    y : Int :- 2
 
 def main:
     use console: Console

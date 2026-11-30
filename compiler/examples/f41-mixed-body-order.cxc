@@ -8,10 +8,12 @@ def Widget:
     # "reorder ctor-params" they never declared as ctor-params. The partition
     # fixes the ordering inside the f41 segment so the user can write body
     # fields in whichever order reads best.
-    pants:  String! = ""
+    pants:  String!
     horses: Int!
 
-    -> running
+    -> init
+        pants => ""
+    init -> running
 
     running <: tick -> running
 

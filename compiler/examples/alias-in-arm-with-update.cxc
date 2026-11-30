@@ -1,7 +1,9 @@
 def Counter:
-    n: Int = 0
+    n: Int
 
-    -> alive
+    -> init
+        n => 0
+    init -> alive
     alive <: bump -> alive
         alias step :- 5
         n => n + step

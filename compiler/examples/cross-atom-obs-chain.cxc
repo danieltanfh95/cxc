@@ -8,24 +8,30 @@
 # entry and falls through to the raw-obs re-inference branch.
 
 def Mob(cx: Int!, cy: Int!):
-    cell_x: Int! = cx
-    cell_y: Int! = cy
-    hp:     Int! = 1
+    cell_x: Int!
+    cell_y: Int!
+    hp:     Int!
     alive   :- hp > 0
-    -> alive
+    -> init
+        cell_x => cx
+        cell_y => cy
+        hp     => 1
+    init -> alive
 
 def Grid:
-    size: Int! = 10
+    size : Int! :- 10
     has_point(x: Int!, y: Int!) :- x >= 0 and x < self.size and y >= 0 and y < self.size
 
 def Player(grid: Grid!):
-    units:       List of Mob = []
+    units:       List of Mob
     alive_units  :- units.filter(u => u.alive)
 
     count_in_grid :-
         self.alive_units.filter(u => grid.has_point(x: u.cell_x, y: u.cell_y)).count
 
-    -> running
+    -> init
+        units => []
+    init -> running
     running <: add(m: Mob!) -> running
         units => units.append(m)
 
@@ -35,14 +41,21 @@ def Viewer(p: Player!):
 
 def main:
     use console: Console
-    g:     Grid!   = Grid()
-    m1:    Mob!    = Mob(cx: 5, cy: 5)
-    m2:    Mob!    = Mob(cx: 3, cy: 3)
-    m3:    Mob!    = Mob(cx: 99, cy: 99)
-    p:     Player! = Player(grid: g)
-    v:     Viewer! = Viewer(p: p)
+    g:     Grid
+    m1:    Mob!
+    m2:    Mob!
+    m3:    Mob!
+    p:     Player!
+    v:     Viewer!
 
-    -> seeded
+    -> init
+        g  => Grid()
+        m1 => Mob(cx: 5, cy: 5)
+        m2 => Mob(cx: 3, cy: 3)
+        m3 => Mob(cx: 99, cy: 99)
+        p  => Player(grid: g ?? Grid())
+        v  => Viewer(p: p)
+    init -> seeded
         |> p.add(m: m1)
         |> p.add(m: m2)
         |> p.add(m: m3)

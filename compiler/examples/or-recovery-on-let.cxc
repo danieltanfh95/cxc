@@ -2,18 +2,22 @@ def Boom:
     msg: String
 
 def Wrapper:
-    label: String = "boom-happened"
+    label: String
 
     might_fail() :- Int
         raise Boom(msg: label)
 
-    -> ready
+    -> init
+        label => "boom-happened"
+    init -> ready
 
 def main:
     use console: Console
-    w: Wrapper = Wrapper()
+    w: Wrapper
 
-    -> running
+    -> init
+        w => Wrapper()
+    init -> running
         let x: Int = w.might_fail()
         or Boom(msg: let m):
             console.write(m.to_string())

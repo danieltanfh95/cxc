@@ -1,10 +1,13 @@
 def main:
     use console: Console
-    clock: Clock = Clock()
+    clock: Clock
 
-    got_millis: Int! = 0
+    got_millis: Int!
 
-    -> running
+    -> init
+        clock      => Clock()
+        got_millis => 0
+    init -> running
 
     -> end
         console.write((got_millis > 0).to_string())

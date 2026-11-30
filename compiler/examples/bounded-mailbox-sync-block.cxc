@@ -1,15 +1,19 @@
 def A(queue: bounded(2)):
-    n: Int! = 0
+    n: Int!
 
-    -> running
+    -> init
+        n => 0
+    init -> running
 
     running <: bump -> running
         n => n + 1
 
 def main:
     use console: Console
-    a: A = A()
-    -> running
+    a: A
+    -> init
+        a => A()
+    init -> running
         |> a.bump()
         |> a.bump()
         |> a.bump()

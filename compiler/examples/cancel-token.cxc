@@ -1,8 +1,10 @@
 def main:
     use console: Console
-    token: CancelToken = CancelToken()
+    token: CancelToken
 
-    -> running
+    -> init
+        token => CancelToken()
+    init -> running
         console.write(token.cancelled.to_string())
         |> token.cancel()
         console.write(token.cancelled.to_string())

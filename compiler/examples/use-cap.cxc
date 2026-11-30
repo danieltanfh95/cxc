@@ -1,17 +1,22 @@
 def OffsetSource:
-    raw_offset: Int = 1000
+    raw_offset: Int
 
     offset :- raw_offset
 
-    -> running
+    -> init
+        raw_offset => 1000
+    init -> running
 
     -> end
 
 def Timer:
     use src: OffsetSource
-    base: Int = 42
+    base: Int
 
     total :- base + src.offset
+
+    -> init
+        base => 42
 
 def main:
     use console: Console

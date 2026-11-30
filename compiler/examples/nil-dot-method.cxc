@@ -12,20 +12,24 @@
 # observable). Prints `0`.
 
 def Counter:
-    raw_n: Int = 5
+    raw_n: Int
 
     n :- raw_n
 
-    -> running
+    -> init
+        raw_n => 5
+    init -> running
 
     -> end
 
 def Wrapper:
-    raw_c: Counter = nil
+    raw_c: Counter
 
     c :- raw_c
 
-    -> running
+    -> init
+        raw_c => nil
+    init -> running
 
     -> end
 

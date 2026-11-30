@@ -1,9 +1,11 @@
 def Sink:
-    raw_total: Int = 0
+    raw_total: Int
 
     total :- raw_total
 
-    -> alive
+    -> init
+        raw_total => 0
+    init -> alive
 
     alive <: absorb(amount: Int) -> alive
         raw_total => raw_total + amount
@@ -17,8 +19,11 @@ def Source:
 
 def main:
     use console: Console
-    sink: Sink = Sink()
-    src: Source = Source(sink: sink)
+    sink: Sink
+    src: Source
 
-    -> running
+    -> init
+        sink => Sink()
+        src  => Source(sink: sink)
+    init -> running
         console.write(sink.total.to_string())

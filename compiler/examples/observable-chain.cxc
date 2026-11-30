@@ -1,10 +1,12 @@
 def Chain:
-    n: Int = 3
+    n: Int
 
     twice    :- n * 2
     plus_one :- twice + 1
 
-    -> running
+    -> init
+        n => 3
+    init -> running
 
     -> end
 

@@ -5,7 +5,7 @@ def Direction:
     case right
 
 def Box:
-    d: Direction = Direction.up
+    d : Direction :- Direction.up
 
 def main:
     use console: Console

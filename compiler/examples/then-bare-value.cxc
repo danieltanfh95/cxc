@@ -1,7 +1,9 @@
 def Child:
-    n: Int! = 0
+    n: Int!
 
-    -> idle
+    -> init
+        n => 0
+    init -> idle
 
     idle <: int_msg -> idle
         42

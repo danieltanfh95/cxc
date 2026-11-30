@@ -1,16 +1,21 @@
 def Paddle:
-    raw_y: Int = 7
+    raw_y: Int
 
     y :- raw_y
 
-    -> running
+    -> init
+        raw_y => 7
+    init -> running
 
     -> end
 
 def Game:
-    paddle: Paddle = Paddle()
+    paddle: Paddle
 
     y_of_paddle :- paddle.y
+
+    -> init
+        paddle => Paddle()
 
 def main:
     use console: Console

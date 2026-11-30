@@ -1,10 +1,13 @@
 def main:
     use console: Console
-    clock: Clock = Clock(ticks: 1)
+    clock: Clock
 
-    alive: Int = 1
+    alive: Int
 
-    -> running
+    -> init
+        clock => Clock(ticks: 1)
+        alive => 1
+    init -> running
         alive => clock.now.millis > 0
         console.write(alive.to_string())
         self :> done

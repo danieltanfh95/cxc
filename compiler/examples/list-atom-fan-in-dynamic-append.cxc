@@ -6,13 +6,18 @@ def Bumper:
 
 def main:
     use console: Console
-    xs: List of Bumper = []
-    total: Int! = 0
-    done_ticks: Int! = 0
+    xs: List of Bumper
+    total: Int!
+    done_ticks: Int!
 
-    clock: Clock = Clock()
+    clock: Clock
 
-    -> running
+    -> init
+        xs         => []
+        total      => 0
+        done_ticks => 0
+        clock      => Clock()
+    init -> running
         xs => xs.append(Bumper()).append(Bumper())
 
     running <: xs.beep(e: Bumper, v: Int) -> running

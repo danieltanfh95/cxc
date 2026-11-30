@@ -1,12 +1,17 @@
 def Logger:
     use console: Console
-    prefix: String = "log: "
+    prefix: String
+
+    -> init
+        prefix => "log: "
 
     * <: shout(msg: Int) -> self
         console.write(msg.to_string())
 
 def main:
-    logger: Logger = Logger()
+    logger: Logger
 
-    -> running
+    -> init
+        logger => Logger()
+    init -> running
         logger.shout(42)

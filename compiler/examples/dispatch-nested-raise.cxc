@@ -5,7 +5,7 @@ def EPos:
     msg: String!
 
 def Resp:
-    code: Int32! = 7
+    code: Int32!
 
     # BOARD-28 follow-on (hickey-cycle-262 + 2026-11-17 recursion fix).
     # Nested all-raise `||:` sub-chain used to poison this observable's
@@ -17,7 +17,9 @@ def Resp:
     # :raise-emit leaves peer against the outer `self.code`.
     resp :- ||: self.code == 0 : (||: self.code < 0 : raise ENeg(msg: "neg") ||: else : raise EPos(msg: "pos")) ||: else : self.code
 
-    -> running
+    -> init
+        code => 7
+    init -> running
 
     running <: tick -> running
 

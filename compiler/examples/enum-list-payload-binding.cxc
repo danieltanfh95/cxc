@@ -6,13 +6,17 @@ def Tree:
     case branch(items: List of Leaf)
 
 def R:
-    xs: List of Leaf = [Leaf(id: 7), Leaf(id: 11)]
-    -> running
+    xs: List of Leaf
+    -> init
+        xs => [Leaf(id: 7), Leaf(id: 11)]
+    init -> running
 
 def main:
     use console: Console
-    r: R! = R()
-    -> running
+    r: R!
+    -> init
+        r => R()
+    init -> running
         let a: Tree = Tree.branch(items: r.xs)
         a:
             <: root:

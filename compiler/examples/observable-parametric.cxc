@@ -1,16 +1,21 @@
 def Box:
-    w: Int = 3
-    h: Int = 4
+    w: Int
+    h: Int
 
     scaled_area(sx: Int, sy: Int) :- (w * sx) * (h * sy)
 
-    -> running
+    -> init
+        w => 3
+        h => 4
+    init -> running
 
     -> end
 
 def main:
     use console: Console
-    b: Box = Box()
+    b: Box
 
-    -> running
+    -> init
+        b => Box()
+    init -> running
         console.write((b.scaled_area(2, 5)).to_string())

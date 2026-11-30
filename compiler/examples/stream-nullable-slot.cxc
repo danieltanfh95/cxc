@@ -9,7 +9,7 @@ def Emitter:
 
 def main:
     use console: Console
-    source: Emitter = nil
+    source: Emitter
 
     -> running
         self :> setup

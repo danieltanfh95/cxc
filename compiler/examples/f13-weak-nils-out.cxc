@@ -1,8 +1,10 @@
 def Child:
-    raw_value: Int = 42
+    raw_value: Int
     value :- raw_value
 
-    -> alive
+    -> init
+        raw_value => 42
+    init -> alive
 
 def Parent:
     ref: weak Child
@@ -11,9 +13,11 @@ def Parent:
 
 def main:
     use console: Console
-    p: Parent = Parent(ref: Child())
+    p: Parent
 
-    -> running
+    -> init
+        p => Parent(ref: Child())
+    init -> running
         # Child() is a temporary — no other __strong reference retains
         # it, so ARC releases it at end-of-full-expression. The `weak`
         # slot in Parent nils out; reading `p.ref.value` becomes a nil

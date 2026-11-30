@@ -1,12 +1,17 @@
 def main:
     use console: Console
-    clock: Clock = Clock()
-    input: TestKeyboardInput = TestKeyboardInput(events: 2)
+    clock: Clock
+    input: TestKeyboardInput
 
-    n: Int! = 0
-    ticks: Int! = 0
+    n: Int!
+    ticks: Int!
 
-    -> running
+    -> init
+        clock => Clock()
+        input => TestKeyboardInput(events: 2)
+        n     => 0
+        ticks => 0
+    init -> running
 
     -> end
         console.write(n.to_string())
