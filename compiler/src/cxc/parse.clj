@@ -1297,23 +1297,22 @@
                                       "only to single reference types (atoms, "
                                       "`String`), not to compound types "
                                       "(spec §6.14)."))))
-        ;; hickey-cycle-314 D4 (2026-11-30) — `name : Type :- body` is
-        ;; the new type-first observation shape (atom body) or record/
-        ;; plugin field default. Phase A: parse-field recognizes `:-`
-        ;; after the type and parses an `:observable` node. In atom
-        ;; bodies this flows naturally into the observation pipeline;
-        ;; record/plugin bodies that adopt `:-` land in a follow-on
-        ;; commit (D5/D6 lowering extension).
+        ;; hickey-cycle-314 D4/D5/D6 (2026-11-30) — `name : Type :- body`
+        ;; is the new type-first "bound to a value, immutable" shape.
+        ;; One parse-time node (`:field` with `:bound-by-colon-dash
+        ;; true`), two downstream interpretations:
         ;;
-        ;; Three body shapes are accepted after `name : Type :-`:
+        ;;   atom body     → observation (re-derives on read);
+        ;;                   build-atom-env promotes :field with the
+        ;;                   marker to :observable.
+        ;;   record body   → field with default value (cached at
+        ;;                   construction, overridable by ctor arg).
+        ;;   plugin body   → plugin manifest field with default value.
+        ;;
+        ;; Two body shapes after `name : Type :-`:
         ;;   name : Type :- expr                          (inline)
         ;;   name : Type :-\n    <indented body>          (bodyful block)
-        ;;   name : Type :-\n    |: prop\n    = expr      (NOT yet)
-        ;;
-        ;; The proposition-body form stays on the pre-D4 shape for now;
-        ;; the new type-first + proposition shape is `name : Type :-
-        ;; <body>` with `|:` propositions inlined into the body block.
-        [observation-p p-after] (if (at? tokens p :glyph ":-")
+        [bound-default p-after] (if (at? tokens p :glyph ":-")
                                   (let [[_ p2] (expect tokens p :glyph ":-")
                                         [body p3]
                                         (cond
@@ -1322,22 +1321,18 @@
                                           (parse-do-block-stmts tokens p2)
                                           :else
                                           (parse-expr tokens p2))]
-                                    [{:node :observable
-                                      :name fname
-                                      :params []
-                                      :return-type ty
-                                      :expr body} p3])
+                                    [body p3])
                                   [nil p])
-        [dflt p]      (if observation-p
-                        [nil p-after]
+        [dflt p]      (if bound-default
+                        [bound-default p-after]
                         (if (at? tokens p :glyph "=")
                           (let [[e p2] (parse-expr tokens (inc p))]
                             [e p2])
                           [nil p]))
-        base-field    (or observation-p
-                          {:node :field :name fname :type ty :default dflt})]
+        base-field    (cond-> {:node :field :name fname :type ty :default dflt}
+                        bound-default (assoc :bound-by-colon-dash true))]
     [(cond-> base-field
-       (and modifier (not observation-p)) (assoc :modifier modifier)) p]))
+       modifier (assoc :modifier modifier)) p]))
 
 (defn- parse-param
   "For function params & atom constructor params: name: Type [= default]."
@@ -3008,6 +3003,39 @@
             (:replace? n) (assoc :replace? true)))))
     body)))
 
+(defn- promote-bound-colon-dash-fields-to-observables
+  "hickey-cycle-314 D4 (2026-11-30) — when `def` reshape has determined
+   agent kind, any `:field` carrying `:bound-by-colon-dash` (from the
+   new `name : Type :- body` parse shape) is a value-binding meant as
+   an observation in atom context. Convert to `:observable` nodes
+   placed after the data-section so they flow through the normal
+   observation pipeline.
+
+   In record/plugin context the same marked `:field` STAYS a field —
+   the value in `:default` is the field's immutable default, overridable
+   by a ctor arg. Hence the conversion is agent-only."
+  [def-node]
+  (let [body (:body def-node)
+        [prefix dsec+rest] (split-with #(not= :data-section (:node %)) body)
+        dsec (first dsec+rest)
+        after-dsec (rest dsec+rest)]
+    (if (nil? dsec)
+      def-node
+      (let [fields   (:fields dsec)
+            marked   (filter :bound-by-colon-dash fields)
+            unmarked (remove :bound-by-colon-dash fields)
+            observables
+            (mapv (fn [f]
+                    {:node :observable
+                     :name (:name f)
+                     :params []
+                     :return-type (:type f)
+                     :expr (:default f)})
+                  marked)
+            new-dsec (assoc dsec :fields (vec unmarked))
+            new-body (vec (concat prefix [new-dsec] observables after-dsec))]
+        (assoc def-node :body new-body)))))
+
 (defn- fold-top-level-fields
   "F67 L5 — after parsing an atom/record body containing individual
    `:field` nodes (Proposal D top-level surface), gather them into a
@@ -3803,7 +3831,9 @@
                 (def-atom-body-has-atom-ctor-field-default? folded)
                 (seq ctor)
                 queue-cfg)
-            (assoc raw-def :inferred-kind :agent)
+            (-> raw-def
+                promote-bound-colon-dash-fields-to-observables
+                (assoc :inferred-kind :agent))
 
             :else
             (def-atom->record raw-def tokens pos))
