@@ -1169,42 +1169,6 @@
                                         (not (container-field? f))
                                         (not (contains? init-staged-fields
                                                         (:name f)))))
-             ;; F39 L5b-i fence hoisted to F41 time. Pre-F41 the check
-             ;; ran inside default-init-stmt-for, but F41 promotion
-             ;; moves the field default to the ctor-param default and
-             ;; rewrites the field default to `(ident <name>)`, so the
-             ;; downstream fence never saw the `:lit-nil` original.
-             ;; Running the check here keeps the diagnostic lower-time
-             ;; and preserves the invariant: `T!` on a value-typed
-             ;; scalar/record cannot take `= nil` because the C
-             ;; storage is non-pointer and `_n = nil` won't compile.
-             raw-type-base (fn raw-type-base [t]
-                             (case (:node t)
-                               :type-nonnil   (raw-type-base (:inner t))
-                               :type-nullable (raw-type-base (:inner t))
-                               :type-ref      (:name t)
-                               nil))
-             value-typed-scalar-name?
-             (fn [nm]
-               (and (string? nm)
-                    (or (contains? primitive-c-type nm)
-                        (contains? record-name-set nm)
-                        (contains? enum-env nm))))
-             _f39-l5b-i-fence
-             (doseq [f (or (:fields dsec) [])]
-               (let [d  (:default f)
-                     ty (:type f)]
-                 (when (and (map? d)
-                            (= :lit-nil (:node d))
-                            (= :type-nonnil (:node ty))
-                            (value-typed-scalar-name? (raw-type-base ty)))
-                   (fail-nyi!
-                    (str "F39 L5b-i: value-typed field `" (:name f) ": "
-                         (raw-type-base ty)
-                         "!` cannot take `= nil` default until L5b-ii lands "
-                         "the Optional-boxed representation (spec §3.6.1 "
-                         "unified rule).")
-                    f))))
              f41-transform
              (reduce (fn [acc f]
                        (cond
@@ -9986,20 +9950,6 @@
 
 (defn- default-init-stmt-for [field ctx]
   (let [d (:default field)]
-    ;; F39 L5b-i fence — only fires on value-typed fields whose storage
-    ;; is still scalar (NOT `:optional?`). Once Sub-P flips the flag,
-    ;; the same shape becomes legal via the Optional wrap below.
-    (when (and (map? d)
-               (= :lit-nil (:node d))
-               (field-storage-value-typed? field ctx)
-               (not (:optional? field)))
-      (let [ty-nm  (:cxc-ty field)
-            suffix (if (:nonnil? field) "!" "")]
-        (fail-nyi!
-         (str "F39 L5b-i: value-typed field `" (:name field) ": " ty-nm suffix
-              "` cannot take `= nil` default until L5b-ii lands the "
-              "Optional-boxed representation (spec §3.6.1 unified rule).")
-         field)))
     (cond
       ;; List of T with a list literal default: synthesize a
       ;; -initWithElements: call instead of dropping through to

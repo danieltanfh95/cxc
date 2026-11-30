@@ -7,7 +7,7 @@ on the body:
 
 | Body shape | Kind | Example |
 |---|---|---|
-| `field: Type = default` lines only | record | `def V: x: Int = 0` |
+| `field : Type :- default` lines only | record | `def V: x : Int :- 0` |
 | `case name` lines | enum (tagged variant) | `def Level: case low; case high` |
 | `-> phase` + `<:` arms | atom | `def C: -> idle; idle <: tick -> idle` |
 | message signatures with `:-` bodies | protocol | `def Sink: <: absorb(amount: Int)` |

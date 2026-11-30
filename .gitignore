@@ -93,3 +93,8 @@ compiler/tools/compare/
 # sim. The appkit-hello example covers the window-and-draw demo that
 # ships publicly.
 compiler/examples/appkit-viewer/
+
+# Per-example dep lockfiles under compiler/examples/ regenerate on
+# `cxc compile`. Keep them local to each clone so a stale lockfile
+# in one example never gates a push.
+compiler/examples/*/project.lock
