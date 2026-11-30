@@ -142,6 +142,16 @@ Pre-staging reads see schema defaults (nil for ref types, 0 for Int). No runtime
 
 Scope pass runs separately. Blocker before Phase C hard-retires statement-position `let`.
 
+**2026-11-30 scope probe (task #26).** Q9 covers two independent compiler gaps that both surface on the `alias key_fn :- (x) => expr` + `list.sort_by(keyfn: key_fn)` pattern cxc users would reach for when statement-`let` retires.
+
+- **Gap A — parse: `def:` block-lambda inside a call argument.** Shape `.method(k: x => def:\n    alias d :- x * 2\n    d * d)` fails at parse with `unexpected punctuation ")"`. Root cause: the lexer's bracket-continuation (open paren) suppresses newline tokens inside the enclosing call, so the block body never sees the dedent that would close it. The lambda body grammar extends through the `)` of the enclosing call. Needs lexer-side exception or grammar-side explicit block terminator. Workaround today: hoist the lambda outside the call (hits Gap B instead), or restructure as an inline single-expression lambda with no intermediate names.
+
+- **Gap B — lower: alias-held lambda.** Shape `alias key_fn :- (x => x * 2)\nlist.sort_by(keyfn: key_fn)` fails at lower with `NYI-001: lambda expression with 1 params — needs a consumer to invoke through`. Root cause: `lower-alias-stmt` infers the RHS type at declaration site without a consumer frame; the lambda's block signature (`int64_t (^)(id)` for sort_by's keyfn vs `void (^)(id)` for for_each etc.) is only decidable at the consumer call site. Alias binding materializes the RHS eagerly, so the consumer context never reaches the lambda node.
+
+- **Recommended path for Phase C unblock.** Close Gap B by delaying lambda materialization: `lower-alias-stmt` for a `:lambda` RHS registers a *thunk* in ctx instead of emitting a `:var-decl`; the consumer call site re-triggers lowering with its own type frame. Gap A is independent and lower priority — `def:` block lambdas work outside call brackets; users with multi-statement lambda bodies can lift the lambda to an alias (once Gap B closes) or restructure as inline aliases + single expression.
+
+- **Non-goal.** Do not block Phase C on Gap A. Statement-`let` retirement is viable with single-expression lambdas plus Gap B closed.
+
 
 
 Three co-landing grammar changes that together clear the last imperative-reading glyphs out of cxc:
