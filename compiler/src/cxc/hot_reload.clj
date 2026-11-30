@@ -91,6 +91,35 @@
      :m-path (.getAbsolutePath m-file)
      :out-dylib (when (zero? exit) (.getAbsolutePath dylib))}))
 
+(defn run-build
+  "Build a delta dylib, return its absolute path on success, throw on
+   failure.  Pure function underneath the CLI so the watcher orchestrator
+   (`cxc.hot-reload-watch`) can rebuild on file changes without
+   re-parsing argv."
+  [source-path cls-name sel-name out-dir body-file]
+  (let [target-kw prelude/default-target
+        source    (slurp source-path)
+        prog      (build/lower-source source {:target target-kw})
+        cls       (find-class prog cls-name)
+        _         (when-not cls
+                    (throw (ex-info (str "no such class: " cls-name)
+                                    {:exit 1
+                                     :available (mapv (comp str :name)
+                                                      (:classes prog))})))
+        delta-src (if body-file
+                    (delta-emit/delta-module-raw cls-name sel-name (slurp body-file))
+                    (delta-emit/delta-module cls sel-name))
+        base      (-> source-path io/file .getName
+                      (str/replace #"\.cxc$" "")
+                      (str "." cls-name "." (delta-emit/sanitize-sel sel-name)))
+        result    (compile-delta-m delta-src out-dir base target-kw)]
+    (if (zero? (:status result))
+      (:out-dylib result)
+      (throw (ex-info "hot-reload compile failed"
+                      {:exit 1
+                       :stderr (:stderr result)
+                       :m-path (:m-path result)})))))
+
 (defn run
   "`cxc hot-reload <source.cxc> <class> <selector> [<out-dir>]`.
    Entry called by `cxc.core`.  On success prints the dylib path and
@@ -109,31 +138,16 @@
     :else
     (let [{:keys [positional body-file]} (parse-args args)
           [source-path cls-name sel-name maybe-out-dir] positional
-          out-dir   (or maybe-out-dir
-                        (System/getProperty "java.io.tmpdir"))
-          target-kw prelude/default-target
-          source    (slurp source-path)
-          prog      (build/lower-source source {:target target-kw})
-          cls       (find-class prog cls-name)
-          _         (when-not cls
-                      (throw (ex-info (str "no such class: " cls-name)
-                                      {:exit 1
-                                       :available (mapv (comp str :name)
-                                                        (:classes prog))})))
-          delta-src (if body-file
-                      (delta-emit/delta-module-raw cls-name sel-name (slurp body-file))
-                      (delta-emit/delta-module cls sel-name))
-          base      (-> source-path io/file .getName
-                        (str/replace #"\.cxc$" "")
-                        (str "." cls-name "." (delta-emit/sanitize-sel sel-name)))
-          result    (compile-delta-m delta-src out-dir base target-kw)]
-      (if (zero? (:status result))
-        (do (println (:out-dylib result))
-            (binding [*out* *err*]
-              (println (str "// delta source → " (:m-path result)))
-              (println (str "// entry symbol: "
-                            (delta-emit/hotreload-symbol cls-name sel-name)))))
-        (do (binding [*out* *err*]
-              (println "hot-reload compile failed:")
-              (println (:stderr result)))
-            (throw (ex-info "hot-reload compile failed" {:exit 1})))))))
+          out-dir  (or maybe-out-dir
+                       (System/getProperty "java.io.tmpdir"))]
+      (try
+        (let [dylib (run-build source-path cls-name sel-name out-dir body-file)]
+          (println dylib)
+          (binding [*out* *err*]
+            (println (str "// entry symbol: "
+                          (delta-emit/hotreload-symbol cls-name sel-name)))))
+        (catch clojure.lang.ExceptionInfo ex
+          (binding [*out* *err*]
+            (println "hot-reload compile failed:")
+            (when-let [se (:stderr (ex-data ex))] (println se)))
+          (throw ex))))))

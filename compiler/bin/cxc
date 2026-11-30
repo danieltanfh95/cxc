@@ -33,7 +33,7 @@ command_tokens=1
 positional_paths=true
 case "$subcommand" in
   compile|view|trace-filter|trace-diff) ;;
-  hot-reload)
+  hot-reload|hot-reload-watch)
     # Only positions 1 (source.cxc) and 4 (out-dir) are paths; class
     # + selector at positions 2/3 are identifiers.  The wrapper is
     # written for all-paths-or-no-paths; opt out of blanket rewriting
@@ -102,6 +102,31 @@ if [[ "${rewritten[0]:-}" == "hot-reload" ]]; then
   if [[ -n "${rewritten[4]:-}" ]]; then
     rewritten[4]="$(absolute_path "${rewritten[4]}")"
   fi
+fi
+
+# hot-reload-watch: absolutify source (arg 1) and --body-file / --out-dir
+# flag values.  Class + selector + pid stay as raw identifiers.
+if [[ "${rewritten[0]:-}" == "hot-reload-watch" ]]; then
+  if [[ -n "${rewritten[1]:-}" ]]; then
+    rewritten[1]="$(absolute_path "${rewritten[1]}")"
+  fi
+  new_argv=()
+  i=0
+  while [[ $i -lt ${#rewritten[@]} ]]; do
+    tok="${rewritten[$i]}"
+    case "$tok" in
+      --body-file|--out-dir)
+        new_argv+=("$tok")
+        i=$((i+1))
+        if [[ $i -lt ${#rewritten[@]} ]]; then
+          new_argv+=("$(absolute_path "${rewritten[$i]}")")
+        fi
+        ;;
+      *) new_argv+=("$tok") ;;
+    esac
+    i=$((i+1))
+  done
+  rewritten=("${new_argv[@]}")
 fi
 
 cd "$COMPILER_DIR"

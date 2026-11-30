@@ -3,8 +3,12 @@
    now compares a full source-inventory snapshot against a fresh scan,
    catching additions, deletions and any mtime change. The pre-cycle
    `mtime > daemon-start` threshold missed deletions and any backdated
-   edit whose timestamp was older than daemon start."
-  (:require [clojure.test :refer [deftest is testing]]))
+   edit whose timestamp was older than daemon start.
+
+   S2b 2026-11-30 — file-watcher state ops (start/events/stop) for
+   hot-reload orchestration."
+  (:require [clojure.test :refer [deftest is testing]]
+            [clojure.java.io :as io]))
 
 (require 'cxc.daemon)
 
@@ -77,3 +81,56 @@
     (with-fake-inventory nil
       (fn []
         (is (nil? (#'cxc.daemon/stale-source-inventory-drift)))))))
+
+;; ---------------------------------------------------------------------------
+;; S2b 2026-11-30 — watch ops.
+;; ---------------------------------------------------------------------------
+
+(defn- make-temp-dir []
+  (.toFile (java.nio.file.Files/createTempDirectory
+            "cxc-watch-test"
+            (into-array java.nio.file.attribute.FileAttribute []))))
+
+(defn- wait-for-events
+  "Poll drain-events! until at least one event accumulates or deadline hits.
+   WatchService on macOS is occasionally sluggish; a busy-wait with timeout
+   keeps the test deterministic without false-failing on slow hosts."
+  [wid deadline-ms]
+  (loop []
+    (let [evs (#'cxc.daemon/drain-events! wid)]
+      (cond
+        (seq evs) evs
+        (> (System/currentTimeMillis) deadline-ms) []
+        :else (do (Thread/sleep 50) (recur))))))
+
+(deftest watch-start-events-stop-roundtrip
+  (testing "start-watch → file change → drain-events sees it → stop clears registration"
+    (let [dir  (make-temp-dir)
+          wid  (#'cxc.daemon/start-watch! (.getAbsolutePath dir))]
+      (try
+        (is (pos? wid) "start returns a monotonic positive id")
+        (is (contains? @@#'cxc.daemon/active-watches wid)
+            "watch registered in active-watches")
+        ;; Touch a file; WatchService should pick it up.
+        (spit (io/file dir "a.cxc") "// hot-reload test")
+        (let [deadline (+ (System/currentTimeMillis) 5000)
+              evs (wait-for-events wid deadline)]
+          (is (seq evs) "at least one event observed within 5s")
+          (is (every? #(= "create" (:kind %)) (take 1 evs))
+              "first event is a create (the write-then-close flow)")
+          (is (every? #(.endsWith ^String (:path %) "a.cxc") evs)
+              "event path matches the file we created"))
+        (finally
+          (#'cxc.daemon/stop-watch! wid)
+          (is (not (contains? @@#'cxc.daemon/active-watches wid))
+              "watch cleared after stop")
+          (.delete (io/file dir "a.cxc"))
+          (.delete dir))))))
+
+(deftest watch-stop-rejects-unknown-id
+  (is (nil? (#'cxc.daemon/stop-watch! -1))
+      "stop on an unregistered id returns nil, no throw"))
+
+(deftest watch-drain-rejects-unknown-id
+  (is (nil? (#'cxc.daemon/drain-events! -1))
+      "drain on an unregistered id returns nil, no throw"))

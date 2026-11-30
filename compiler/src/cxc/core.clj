@@ -120,6 +120,10 @@
    "hot-reload"   {:handler (fn [args] ((requiring-resolve 'cxc.hot-reload/run) args))
                    :synopsis "compile a one-method delta dylib for REPL :swap"
                    :help     (fn [] ((requiring-resolve 'cxc.hot-reload/run) ["--help"]))}
+   "hot-reload-watch"
+   {:handler (fn [args] ((requiring-resolve 'cxc.hot-reload-watch/run) args))
+    :synopsis "watch a body file, rebuild delta + swap on each change"
+    :help     (fn [] ((requiring-resolve 'cxc.hot-reload-watch/run) ["--help"]))}
    "help"         {:handler #'run-help
                    :synopsis "show this help, or `cxc help <subcommand>`"}))
 

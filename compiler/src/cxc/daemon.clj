@@ -45,7 +45,9 @@
            [java.nio.channels ServerSocketChannel SocketChannel]
            [java.nio ByteBuffer]
            [java.io ByteArrayOutputStream PrintStream]
-           [java.nio.file Files Paths]))
+           [java.nio.file Files Paths FileSystems Path WatchService
+            StandardWatchEventKinds WatchEvent WatchKey]
+           [java.util.concurrent.atomic AtomicLong]))
 
 (set! *warn-on-reflection* true)
 
@@ -132,6 +134,97 @@
 (defn- delete-stale-socket! [path]
   (Files/deleteIfExists (Paths/get path (into-array String []))))
 
+;; ---------------------------------------------------------------------------
+;; S2b 2026-11-30 — file-watcher state for hot-reload orchestration.
+;;
+;; `watch-start {dir}` registers a one-level WatchService over `dir`.
+;; A background thread drains events into an atom-held queue. `watch-events
+;; {watch_id}` returns + clears the queue. `watch-stop {watch_id}` closes
+;; the service and joins the thread.
+;;
+;; Keep this file-watcher inside the daemon — it needs to survive across
+;; multiple `cxc hot-reload` invocations, and the daemon JVM is already
+;; the persistent surface clients rely on.
+;; ---------------------------------------------------------------------------
+
+(def ^:private next-watch-id (AtomicLong. 1))
+(def ^:private active-watches (atom {}))
+
+(def ^:private kind-name
+  {StandardWatchEventKinds/ENTRY_CREATE "create"
+   StandardWatchEventKinds/ENTRY_MODIFY "modify"
+   StandardWatchEventKinds/ENTRY_DELETE "delete"})
+
+(defn- watch-poll-loop
+  "Background thread body. Loops `service.take()` until interrupted,
+   appending each received event to `buffer-atom` as a
+   `{:path str :kind str :seq long}` map. Sequence numbers are per-
+   watch monotonic.  `.take()` blocks until events are available or the
+   WatchService is closed (then throws ClosedWatchServiceException,
+   loop exits)."
+  [^WatchService service ^Path dir buffer-atom seq-counter]
+  (fn []
+    (try
+      (loop []
+        (let [^WatchKey key (.take service)]
+          (doseq [^WatchEvent ev (.pollEvents key)]
+            (when-let [kname (kind-name (.kind ev))]
+              (let [child  (.context ev)
+                    full   (-> dir (.resolve ^Path child) (.toAbsolutePath) str)
+                    s      (.getAndIncrement ^AtomicLong seq-counter)]
+                (swap! buffer-atom conj {:path full :kind kname :seq s}))))
+          (.reset key))
+        (recur))
+      (catch java.nio.channels.ClosedByInterruptException _)
+      (catch java.nio.file.ClosedWatchServiceException _)
+      (catch InterruptedException _)
+      (catch Throwable t
+        (swallow (eprintln (str "watch-poll-loop error: " (.getMessage t))))))))
+
+(defn- start-watch!
+  "Start a one-level WatchService over `dir-path`, launch a drain
+   thread, register in `active-watches`. Returns the watch id."
+  [^String dir-path]
+  (let [f   (io/file dir-path)
+        _   (when-not (.isDirectory f)
+              (throw (ex-info (str "not a directory: " dir-path) {})))
+        ^Path p (Paths/get dir-path (into-array String []))
+        fs  (FileSystems/getDefault)
+        svc (.newWatchService fs)
+        _   (.register p svc ^"[Ljava.nio.file.WatchEvent$Kind;"
+                       (into-array java.nio.file.WatchEvent$Kind
+                                   [StandardWatchEventKinds/ENTRY_CREATE
+                                    StandardWatchEventKinds/ENTRY_MODIFY
+                                    StandardWatchEventKinds/ENTRY_DELETE]))
+        wid (.getAndIncrement ^AtomicLong next-watch-id)
+        buf (atom [])
+        sc  (AtomicLong. 0)
+        th  (doto (Thread. ^Runnable (watch-poll-loop svc p buf sc)
+                           ^String (str "cxc-watch-" wid))
+              (.setDaemon true)
+              (.start))]
+    (swap! active-watches assoc wid
+           {:service svc :thread th :buffer buf :dir dir-path})
+    wid))
+
+(defn- stop-watch!
+  "Close the WatchService and clear the registration. The drain thread
+   exits on ClosedWatchServiceException so no explicit interrupt is
+   needed."
+  [wid]
+  (when-let [{:keys [^WatchService service]} (get @active-watches wid)]
+    (swallow (.close service))
+    (swap! active-watches dissoc wid)
+    true))
+
+(defn- drain-events!
+  "Atomically swap the buffer for an empty vec, return the old content."
+  [wid]
+  (when-let [{:keys [buffer]} (get @active-watches wid)]
+    (let [events @buffer]
+      (reset! buffer [])
+      events)))
+
 (defn- handle-compile
   "Run cxc.core/run-compile with the given args, capturing stdout+stderr.
    Returns {:exit int :stdout str :stderr str :elapsed-ms int}."
@@ -187,6 +280,32 @@
       (let [{:keys [exit stdout stderr elapsed-ms]} (handle-compile (:args req))]
         (response exit stdout stderr elapsed-ms)))
     "ping"    (response (:ok exit) "pong\n" "" 0)
+    ;; S2b 2026-11-30 — file-watcher ops.
+    ;; stdout carries JSON payload so clients can parse without a
+    ;; dedicated wire field.
+    "watch-start"
+    (try
+      (let [dir (get-in req [:args :dir])
+            wid (start-watch! dir)]
+        (response (:ok exit)
+                  (json/write-str {:watch_id wid :dir dir}) "" 0))
+      (catch Throwable t
+        (response (:handler-failed exit) ""
+                  (str "watch-start failed: " (.getMessage t)) 0)))
+    "watch-events"
+    (let [wid (get-in req [:args :watch_id])
+          evs (drain-events! wid)]
+      (if (nil? evs)
+        (response (:bad-usage exit) ""
+                  (str "unknown watch_id: " wid) 0)
+        (response (:ok exit)
+                  (json/write-str {:watch_id wid :events evs}) "" 0)))
+    "watch-stop"
+    (let [wid (get-in req [:args :watch_id])]
+      (if (stop-watch! wid)
+        (response (:ok exit) (json/write-str {:stopped wid}) "" 0)
+        (response (:bad-usage exit) ""
+                  (str "unknown watch_id: " wid) 0)))
     (response (:bad-usage exit) "" (str "unknown cmd: " (:cmd req)) 0)))
 
 (defn- read-line-from-channel
