@@ -17,6 +17,8 @@ class-field-names
 class-method-names
 class-phase-names
 doc
+eval
+redef
 help
 quit
 exit

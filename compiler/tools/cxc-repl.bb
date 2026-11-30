@@ -26,6 +26,10 @@
 ;;   doc <Class>.<selector>   ; show one arm's guard / arity / source line
 ;;   eval <atom-id> <expr>    ; evaluate arithmetic / comparison expr against
 ;;                            ; the atom's field env (reads over server `read`)
+;;   redef <src.cxc> <Cls> <sel>
+;;                            ; rebuild the named method's IMP via
+;;                            ; `cxc hot-reload` and hot-swap it in the
+;;                            ; running binary via the server `swap` op
 ;;   help                     ; this message
 ;;
 ;; Usage:
@@ -220,6 +224,7 @@
      "  doc <Class>                       ; class layout from shape sidecar"
      "  doc <Class>.<selector>            ; one arm's guard + source line"
      "  eval <atom-id> <expr>             ; expr over atom's field env"
+     "  redef <src.cxc> <Cls> <sel>       ; rebuild + swap one method IMP"
      "  *e <atom-id>                      ; alias for last_error"
      "  help                              ; this message"
      "  quit                              ; exit"]))
@@ -425,6 +430,50 @@
     (catch Exception e
       (str "error: " (.getMessage e)))))
 
+;; -------------------------------------------------------------------
+;; REPL #5 (2026-11-30) — redef: rebuild one method's IMP + hot-swap.
+;; Wires existing `cxc hot-reload` (compiles a delta dylib from a full
+;; cxc source file) to the server-side `swap` op. The user edits the
+;; source in their own editor, then issues `redef` to compile + swap.
+;; Keeps the REPL small — no in-REPL cxc parser needed.
+;; -------------------------------------------------------------------
+
+(defn- sanitize-sel
+  "Match cxc.delta-emit/sanitize-sel: `foo:bar:` → `foo_bar_`."
+  [sel]
+  (str/replace sel #"[^A-Za-z0-9_]" "_"))
+
+(defn- hotreload-symbol [cls-name sel-name]
+  (str "cxc_hotreload_" cls-name "_" (sanitize-sel sel-name)))
+
+(defn- do-redef [sock-path src-path cls-name sel-name body-file]
+  (cond
+    (not (fs/exists? src-path))
+    (str "error: source file not found: " src-path)
+
+    (and body-file (not (fs/exists? body-file)))
+    (str "error: body file not found: " body-file)
+
+    :else
+    (let [tmp-dir (str (System/getProperty "java.io.tmpdir")
+                       "/cxc-redef-" (System/currentTimeMillis))]
+      (fs/create-dir tmp-dir)
+      (let [cmd (cond-> ["cxc" "hot-reload" src-path cls-name sel-name tmp-dir]
+                  body-file (into ["--body-file" body-file]))
+            res (apply p/sh cmd)
+            stdout (-> (:out res) str/trim-newline)
+            stderr (-> (:err res) str/trim-newline)]
+        (if (zero? (:exit res))
+          (let [dylib-path (last (str/split-lines stdout))
+                sym (hotreload-symbol cls-name sel-name)
+                swap-resp (send-op sock-path "swap" [cls-name sel-name dylib-path sym])]
+            (str "swapped: " cls-name "." sel-name
+                 "\n  dylib: " dylib-path
+                 "\n  sym:   " sym
+                 "\n  resp:  " swap-resp))
+          (str "error: cxc hot-reload exit " (:exit res)
+               "\n" stderr))))))
+
 (defn- handle-client-op [op args sock-path]
   (case op
     ("help" "?")          (help-text)
@@ -436,10 +485,24 @@
                             "usage: eval <atom-id> <expr>"
                             (eval-expr sock-path (first args)
                                        (str/join " " (rest args))))
+    "redef"               (let [[bf+ bf-val+] (split-with
+                                                  (complement #{"--body-file"})
+                                                  args)
+                                body-file (second bf-val+)
+                                positional (vec
+                                             (concat bf+ (drop 2 bf-val+)))]
+                            (if (< (count positional) 3)
+                              (str "usage: redef <src.cxc> <Class> <selector>"
+                                   " [--body-file <body.c>]")
+                              (do-redef sock-path
+                                        (nth positional 0)
+                                        (nth positional 1)
+                                        (nth positional 2)
+                                        body-file)))
     nil))
 
 (defn- client-side? [op]
-  (contains? #{"help" "?" "quit" "exit" "q" "doc" "eval"} op))
+  (contains? #{"help" "?" "quit" "exit" "q" "doc" "eval" "redef"} op))
 
 (defn- normalize-op
   "Rewrite a few client-facing aliases to canonical server op names."
