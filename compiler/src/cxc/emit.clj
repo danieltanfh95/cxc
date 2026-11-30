@@ -1447,6 +1447,18 @@
            ;; `last_error <atom>` surfaces it even if the atom ends.
            (when-not *no-repl?*
              "    _cxc_atom_record_error(self, e, sel_getName(_cmd), _phase);\n")
+           ;; Pause-on-raise (2026-11-30) — if the Trace cap has the flag
+           ;; on, suspend the atom's own_queue and return before any
+           ;; cleanup runs. The pre-raise state snapshot is coherent (the
+           ;; raising body didn't commit), companion-dispatch doesn't
+           ;; fire (atom isn't ending), transitionToEnd doesn't fire
+           ;; (atom isn't ending), rethrow doesn't fire (async catches
+           ;; are unaware the atom raised; sync sends are undefined
+           ;; against a paused atom under single-queue). REPL can then
+           ;; inspect, redef, resume. See
+           ;; docs/design/trace-as-runtime-artifact.md.
+           (when-not *no-repl?*
+             "    if (_cxc_atom_pause_from_catch(self)) { return; }\n")
            "    {\n"
            (indent-lines 8 (extract-and-synth-uncaught-reason-c "e")) "\n"
            companion-dispatch
@@ -3447,6 +3459,17 @@
              "#include <errno.h>\n"
              "#include <stdatomic.h>\n"
              "#include <objc/runtime.h>\n"
+             "#include <objc/message.h>\n"
+             ;; Pause-on-raise needs each atom's own_queue to suspend
+             ;; or resume. The full CXCAtom protocol declaration lives
+             ;; in the helpers block below; this stub precedes it, so
+             ;; we resolve `own_queue` via objc_msgSend rather than
+             ;; forward-declaring the protocol (which would clash with
+             ;; the fuller declaration later).
+             "static dispatch_queue_t _cxc_atom_own_queue(id atom) {\n"
+             "    return ((dispatch_queue_t (*)(id, SEL))objc_msgSend)(\n"
+             "        atom, @selector(own_queue));\n"
+             "}\n"
              "static NSMapTable *_cxc_atoms_live = nil;\n"
              "static NSMapTable *_cxc_atoms_full_name = nil;\n"
              ;; REPL #3 (2026-11-30) — error-capture side table. Keyed on
@@ -3455,6 +3478,18 @@
              ;; before the catch re-throws. Weak key so a dealloc'd atom
              ;; doesn't pin the error dictionary.
              "static NSMapTable *_cxc_atoms_last_error = nil;\n"
+             ;; Pause-on-raise (2026-11-30) — trace-recording control.
+             ;; Flag: when set, F48 catch suspends the atom's own_queue
+             ;; and early-returns instead of transitionToEnd + rethrow.
+             ;; Set: atoms currently in the paused state; dispatch_suspend
+             ;; / dispatch_resume are refcounted so membership tracks
+             ;; whether the balanced resume has been issued yet.
+             "static _Atomic int _cxc_pause_on_raise = 0;\n"
+             ;; Strong-ref set: a paused atom should stay retained even
+             ;; if the author's strong ref drops, so the REPL can still
+             ;; inspect it. Resume removes the entry, releasing the
+             ;; strong ref.
+             "static NSMutableSet *_cxc_atoms_paused = nil;\n"
              "static NSLock *_cxc_atoms_lock = nil;\n"
              "static dispatch_once_t _cxc_atoms_once;\n"
              "static NSString *_cxc_repl_sock_path = nil;\n"
@@ -3473,6 +3508,7 @@
              "        _cxc_atoms_last_error =\n"
              "          [NSMapTable mapTableWithKeyOptions:NSMapTableWeakMemory\n"
              "                                valueOptions:NSMapTableStrongMemory];\n"
+             "        _cxc_atoms_paused = [NSMutableSet set];\n"
              "        _cxc_atoms_lock = [NSLock new];\n"
              "    });\n"
              "}\n"
@@ -3560,11 +3596,16 @@
              "        id live = row[@\"atom\"];\n"
              "        NSString *cls = row[@\"cls\"];\n"
              "        NSString *full = row[@\"full\"];\n"
+             "        [_cxc_atoms_lock lock];\n"
+             "        BOOL paused = (_cxc_atoms_paused != nil &&\n"
+             "                       [_cxc_atoms_paused containsObject:live]);\n"
+             "        [_cxc_atoms_lock unlock];\n"
              "        NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithDictionary:@{\n"
              "            @\"id\":    [NSString stringWithFormat:@\"%p\",\n"
              "                                                 (__bridge void *)live],\n"
              "            @\"class\": cls,\n"
-             "            @\"phase\": _cxc_repl_atom_phase(live)\n"
+             "            @\"phase\": _cxc_repl_atom_phase(live),\n"
+             "            @\"paused\": @(paused ? 1 : 0)\n"
              "        }];\n"
              "        if (full != nil && ![full isEqualToString:cls]) {\n"
              "            entry[@\"full_class\"] = full;\n"
@@ -3669,12 +3710,15 @@
              "        return [NSString stringWithFormat:@\"error:no-such-selector:%@\",\n"
              "                parts[1]];\n"
              "    }\n"
-             "    // All atoms target main queue under CXC_SINGLE_MAIN_QUEUE\n"
-             "    // (the only shipped mode). dispatch to main instead of\n"
-             "    // reaching into the atom's own_queue property, which\n"
-             "    // requires the CXCAtom protocol to be visible at this\n"
-             "    // emit position (it isn't — repl-stub precedes helpers).\n"
-             "    dispatch_async(dispatch_get_main_queue(), ^{\n"
+             "    // Dispatch to the atom's own_queue. Under\n"
+             "    // CXC_SINGLE_MAIN_QUEUE the queue targets main, so\n"
+             "    // single-queue invariants hold. Routing through\n"
+             "    // own_queue (rather than straight to main) lets\n"
+             "    // pause-on-raise's dispatch_suspend hold REPL-sent\n"
+             "    // messages until resume. CXCAtom protocol isn't\n"
+             "    // visible at this emit position, so use the\n"
+             "    // _cxc_atom_own_queue helper (objc_msgSend cast).\n"
+             "    dispatch_async(_cxc_atom_own_queue(atom), ^{\n"
              "        @try {\n"
              "            IMP imp = [atom methodForSelector:sel];\n"
              "            ((void (*)(id, SEL))imp)(atom, sel);\n"
@@ -4036,6 +4080,60 @@
              "    if (data == nil) return @\"error:json\";\n"
              "    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];\n"
              "}\n"
+             ;; Pause-on-raise (2026-11-30) — three trace-recording-control
+             ;; ops. `set_pause_on_raise` toggles the F48 catch branch;
+             ;; `pause` / `resume` explicitly suspend / resume an atom's
+             ;; own_queue outside the F48 path. Membership in the paused
+             ;; set is the source of truth for whether a resume is owed
+             ;; (dispatch_suspend / dispatch_resume are refcounted).
+             "static NSString *_cxc_repl_op_set_pause_on_raise(NSArray<NSString *> *parts) {\n"
+             "    if (parts.count < 1) return @\"error:usage:set_pause_on_raise <0|1>\";\n"
+             "    int v = [parts[0] intValue];\n"
+             "    atomic_store(&_cxc_pause_on_raise, v ? 1 : 0);\n"
+             "    return v ? @\"on\" : @\"off\";\n"
+             "}\n"
+             "static NSString *_cxc_repl_op_pause(NSArray<NSString *> *parts) {\n"
+             "    if (parts.count < 1) return @\"error:usage:pause <atom-id>\";\n"
+             "    id atom = _cxc_repl_lookup_atom(parts[0]);\n"
+             "    if (atom == nil) return @\"error:not-found\";\n"
+             "    _cxc_atoms_init();\n"
+             "    [_cxc_atoms_lock lock];\n"
+             "    BOOL already = [_cxc_atoms_paused containsObject:atom];\n"
+             "    if (!already) [_cxc_atoms_paused addObject:atom];\n"
+             "    [_cxc_atoms_lock unlock];\n"
+             "    if (already) return @\"error:already-paused\";\n"
+             "    dispatch_suspend(_cxc_atom_own_queue(atom));\n"
+             "    return @\"paused\";\n"
+             "}\n"
+             "static NSString *_cxc_repl_op_resume(NSArray<NSString *> *parts) {\n"
+             "    if (parts.count < 1) return @\"error:usage:resume <atom-id>\";\n"
+             "    id atom = _cxc_repl_lookup_atom(parts[0]);\n"
+             "    if (atom == nil) return @\"error:not-found\";\n"
+             "    [_cxc_atoms_lock lock];\n"
+             "    BOOL was_paused = (_cxc_atoms_paused != nil &&\n"
+             "                       [_cxc_atoms_paused containsObject:atom]);\n"
+             "    if (was_paused) [_cxc_atoms_paused removeObject:atom];\n"
+             "    [_cxc_atoms_lock unlock];\n"
+             "    if (!was_paused) return @\"error:not-paused\";\n"
+             "    dispatch_resume(_cxc_atom_own_queue(atom));\n"
+             "    return @\"resumed\";\n"
+             "}\n"
+             ;; Called from F48 end-catch-wrap. Returns 1 if the caller
+             ;; should early-return (atom now suspended), 0 if the normal
+             ;; path should continue. Separate from `_cxc_repl_op_pause`
+             ;; because the F48 call doesn't need an atom-id string and
+             ;; shouldn't surface "already-paused" as an error — a double
+             ;; raise just stays paused.
+             "static int _cxc_atom_pause_from_catch(id self) {\n"
+             "    if (!atomic_load(&_cxc_pause_on_raise)) return 0;\n"
+             "    _cxc_atoms_init();\n"
+             "    [_cxc_atoms_lock lock];\n"
+             "    BOOL first = ![_cxc_atoms_paused containsObject:self];\n"
+             "    if (first) [_cxc_atoms_paused addObject:self];\n"
+             "    [_cxc_atoms_lock unlock];\n"
+             "    if (first) dispatch_suspend(_cxc_atom_own_queue(self));\n"
+             "    return 1;\n"
+             "}\n"
              "static NSString *_cxc_repl_handle(NSString *line) {\n"
              "    NSString *trimmed = [line stringByTrimmingCharactersInSet:\n"
              "        [NSCharacterSet whitespaceAndNewlineCharacterSet]];\n"
@@ -4060,6 +4158,9 @@
              "    if ([op isEqualToString:@\"chaos\"]) return _cxc_repl_op_chaos(args);\n"
              "    if ([op isEqualToString:@\"swap\"])  return _cxc_repl_op_swap(args);\n"
              "    if ([op isEqualToString:@\"swap_batch\"]) return _cxc_repl_op_swap_batch(args);\n"
+             "    if ([op isEqualToString:@\"set_pause_on_raise\"]) return _cxc_repl_op_set_pause_on_raise(args);\n"
+             "    if ([op isEqualToString:@\"pause\"]) return _cxc_repl_op_pause(args);\n"
+             "    if ([op isEqualToString:@\"resume\"]) return _cxc_repl_op_resume(args);\n"
              "    return [NSString stringWithFormat:@\"error:unknown-op:%@\", op];\n"
              "}\n"
              "static void _cxc_repl_cleanup(void) {\n"

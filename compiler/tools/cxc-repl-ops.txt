@@ -11,6 +11,9 @@ last-error
 chaos
 swap
 swap_batch
+set_pause_on_raise
+pause
+resume
 reflection
 class-names
 class-field-names

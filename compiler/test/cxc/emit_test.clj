@@ -716,3 +716,39 @@
           "no-repl build elides the reflection lookup functions")
       (is (str/includes? without-repl "static _Atomic(double) _cxc_chaos_drop_rate = 0.0;")
           "no-repl build defines chaos-rate locally so cxc_send_async still links"))))
+
+(deftest pause-on-raise-trace-control-wiring
+  (testing "default build defines the pause-on-raise substrate: the
+            global flag, the paused-atom set, the F48 pause helper,
+            and the three REPL ops. --no-repl drops the whole surface."
+    (let [cls  {:node :class :name "Counter"
+                :selector-type :atom
+                :fields []
+                :methods [{:node :method :selector "init" :body []}
+                          {:node :method :selector "transitionToEnd" :body []}]}
+          prog {:node     :objc-program
+                :includes []
+                :structs  []
+                :classes  [cls]
+                :needs-runtime? true
+                :main     {:body []}}
+          with-repl    (emit/emit prog)
+          without-repl (emit/emit (assoc prog :no-repl? true))]
+      (is (str/includes? with-repl "_Atomic int _cxc_pause_on_raise")
+          "default build declares the pause-on-raise flag")
+      (is (str/includes? with-repl "static NSMutableSet *_cxc_atoms_paused")
+          "default build declares the paused-atom set")
+      (is (str/includes? with-repl "static int _cxc_atom_pause_from_catch")
+          "default build defines the F48 pause helper")
+      (is (str/includes? with-repl "_cxc_repl_op_set_pause_on_raise")
+          "default build defines the set_pause_on_raise op")
+      (is (str/includes? with-repl "_cxc_repl_op_pause")
+          "default build defines the pause op")
+      (is (str/includes? with-repl "_cxc_repl_op_resume")
+          "default build defines the resume op")
+      (is (not (str/includes? without-repl "_cxc_atom_pause_from_catch"))
+          "no-repl build drops the F48 pause helper")
+      (is (not (str/includes? without-repl "_cxc_pause_on_raise"))
+          "no-repl build drops the pause-on-raise flag")
+      (is (not (str/includes? without-repl "_cxc_atoms_paused"))
+          "no-repl build drops the paused-atom set"))))
