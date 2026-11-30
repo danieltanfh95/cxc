@@ -89,7 +89,7 @@ Skills for both humans and agents:
 
 ## Devtooling across edit, compile, run
 
-A cxc program passes through three phases. Each phase produces one artefact.
+Most languages collapse two of these phases. Smalltalk and Lisp collapse edit and run into the image. Rust, C++, and Go collapse compile and run into the binary. TypeScript and Python collapse edit and compile. cxc keeps all three distinct, with one artefact each:
 
 ```
                      edit-time          │  compile-time       │  run-time
@@ -97,15 +97,10 @@ A cxc program passes through three phases. Each phase produces one artefact.
  you write       ──► .cxc           ──► │  .m + binary    ──► │  live process
  derived             writing-corvid     │  .shape.json        │  trace.jsonl
                      spec, PATTERNS     │  .cxc-caps          │  REPL socket
-
  artefact            .cxc source        │  binary + sidecar   │  trace
 ```
 
-cxc ships no LSP, no completion plugin, and no jump-to-def. cxc carries three text references instead: writing-corvid for shape conventions, PATTERNS.md for translations from other languages, and docs/spec as the normative source.
-
-`cxc compile` runs lex → parse → resolve → lower → emit, hands over to clang, and drops a `.shape.json` sidecar next to the binary. Invariants carried at this layer include F48 end-catch-wrap, F49 pre-store invariants, F39 nullability, and F56 C-id mangling. The pre-push hook runs the full test suite, two clj-kondo surfaces, and a reflection check across every cxc namespace. The `--no-repl` flag elides the run-time inspection surface for lean-binary builds.
-
-Every binary opens a Unix socket at `$XDG_RUNTIME_DIR/cxc-repl-<pid>.sock` by default, carrying a **Trace capability**. The op surface decomposes into four slices:
+That split keeps edit-time thin on purpose. cxc has no LSP, no completion plugin, no jump-to-def. The run→edit backflow carries the slack. The trace is the runtime artefact (not an image, not a core dump), and the REPL socket reads its frontier and appends to it:
 
 ```
   REPL op surface
@@ -118,9 +113,9 @@ Every binary opens a Unix socket at `$XDG_RUNTIME_DIR/cxc-repl-<pid>.sock` by de
    from sidecar)
 ```
 
-With `set_pause_on_raise 1`, the F48 catch stashes the pre-raise snapshot, suspends the atom's own_queue, and hands the REPL a coherent state to inspect, redef, and resume. Without it, a raise runs companion-dispatch, transitions the atom to `end`, and rethrows.
+Pause-on-raise is the move that makes the backflow worth having. Exceptions used to vaporise the atom and take its state with them. With `set_pause_on_raise 1`, the F48 catch stashes the pre-raise snapshot, suspends the atom's own_queue, and hands the REPL a coherent state to inspect, redef, and resume. No debugger, no stepper, no breakpoint machinery. The atom does not die.
 
-Crossovers:
+Three backchannels now feed edit-time without an editor plugin:
 
 ```
         source             binary           live process
@@ -147,7 +142,7 @@ Crossovers:
               last_error, pause-on-raise, redef)
 ```
 
-An LSP can consume both artefacts. Shape powers the usual LSP surface (jump-to-def, completion, hover-for-type). Trace adds a second surface: hover-for-recent-values on a field, which-arms-fired-last-run on a transition, untested-paths overlays from `cxc coverage`.
+An LSP on cxc is additive, not table stakes. Shape powers the usual LSP surface (jump-to-def, completion, hover-for-type). Trace adds a second surface: hover-for-recent-values on a field, which-arms-fired-last-run on a transition, untested-paths overlays from `cxc coverage`. One editor plugin, two live inputs.
 
 ## Where things live
 
