@@ -678,3 +678,41 @@
           "Linux form flips to assign (manual dispatch_retain/release)")
       (is (not= mac-out linux-out)
           "helpers must differ between hosts — if they match the backend seam is dead"))))
+
+(deftest no-repl-flag-drops-repl-substrate
+  (testing "`:no-repl? true` on the program map elides the REPL stub,
+            the reflection + restart-menu tables, the per-atom register
+            / unregister calls, and the `_cxc_repl_start()` bootstrap
+            in main. The chaos-rate symbol flips from extern to a
+            file-static zero so `cxc_send_async` still compiles."
+    (let [cls  {:node :class :name "Counter"
+                :selector-type :atom
+                :fields []
+                :methods [{:node :method :selector "init" :body []}
+                          {:node :method :selector "transitionToEnd" :body []}]}
+          prog {:node     :objc-program
+                :includes []
+                :structs  []
+                :classes  [cls]
+                :needs-runtime? true
+                :main     {:body []}}
+          with-repl    (emit/emit prog)
+          without-repl (emit/emit (assoc prog :no-repl? true))]
+      (is (str/includes? with-repl "_cxc_repl_start();")
+          "default build calls _cxc_repl_start in main")
+      (is (not (str/includes? without-repl "_cxc_repl_start();"))
+          "no-repl build drops the _cxc_repl_start call-site")
+      (is (str/includes? with-repl "_cxc_atom_register(self,")
+          "default build registers atoms with the REPL registry")
+      (is (not (str/includes? without-repl "_cxc_atom_register(self,"))
+          "no-repl build drops the per-atom register call")
+      (is (not (str/includes? without-repl "_cxc_atom_unregister(self)"))
+          "no-repl build drops the per-atom unregister call")
+      (is (str/includes? with-repl "static NSString *_cxc_repl_op_atoms")
+          "default build emits the REPL op functions")
+      (is (not (str/includes? without-repl "_cxc_repl_op_atoms"))
+          "no-repl build elides the REPL op table")
+      (is (not (str/includes? without-repl "_cxc_reflection_class_names"))
+          "no-repl build elides the reflection lookup functions")
+      (is (str/includes? without-repl "static _Atomic(double) _cxc_chaos_drop_rate = 0.0;")
+          "no-repl build defines chaos-rate locally so cxc_send_async still links"))))

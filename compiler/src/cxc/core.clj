@@ -2,7 +2,7 @@
   "cxc compiler entry point + subcommand dispatch.
 
    Usage:
-     cxc compile      <input.cxc-or-dir> <out-dir> [--target=<name>] [--trace]
+     cxc compile      <input.cxc-or-dir> <out-dir> [--target=<name>] [--trace] [--no-repl]
      cxc trace        <file.jsonl> [--top=N] [--silent-clock]
      cxc trace-filter <file.jsonl> [--kinds=...] [--atom=...] [--selector=...] [--seq=lo-hi]
      cxc trace-diff   <a.jsonl> <b.jsonl>
@@ -38,18 +38,24 @@
   (let [[flag positional] ((juxt filter remove) #{"--trace"} args)]
     [(vec positional) (boolean (seq flag))]))
 
+(defn- parse-no-repl-flag [args]
+  (let [[flag positional] ((juxt filter remove) #{"--no-repl"} args)]
+    [(vec positional) (boolean (seq flag))]))
+
 (defn- compile-usage []
-  (println "Usage: cxc compile <input.cxc-or-dir> <out-dir> [--target=<name>] [--trace]"))
+  (println "Usage: cxc compile <input.cxc-or-dir> <out-dir> [--target=<name>] [--trace] [--no-repl]"))
 
 (defn run-compile [args]
-  (let [[positional target] (parse-target-flag args)
-        [positional trace?] (parse-trace-flag positional)]
+  (let [[positional target]   (parse-target-flag args)
+        [positional trace?]   (parse-trace-flag positional)
+        [positional no-repl?] (parse-no-repl-flag positional)]
     (if (= 2 (count positional))
       (let [[input-path out-dir] positional
             in-file (io/file input-path)
             opts    (cond-> {}
-                      target (assoc :target target)
-                      trace? (assoc :trace? true))
+                      target   (assoc :target target)
+                      trace?   (assoc :trace? true)
+                      no-repl? (assoc :no-repl? true))
             dir?    (.isDirectory in-file)
             name    (if dir?
                       (.getName in-file)

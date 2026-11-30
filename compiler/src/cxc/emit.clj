@@ -12,6 +12,13 @@
 
 (declare emit-stmt indent-lines emit-body)
 
+(def ^:dynamic *no-repl?*
+  "When true, emit skips the REPL substrate (reflection table, restart
+   table, repl-stub block, _cxc_repl_start() call-site) and the per-
+   atom _cxc_atom_register / _cxc_atom_unregister calls. Bound by the
+   top-level `emit` fn from `(:no-repl? prog)`."
+  false)
+
 ;; ---------------------------------------------------------------------------
 ;; Host OS detection for conditional emit
 ;; ---------------------------------------------------------------------------
@@ -2087,7 +2094,8 @@
         dispatcher?  (some #(= :transition-branch (:node %)) body)
         tail-trace   (when dispatcher?
                        "    CXC_TRACE_EX(\"no_arm\", nil, self, [NSStringFromSelector(_cmd) UTF8String], \"tail\");")
-        end-unreg   (when (= "transitionToEnd" (:selector m))
+        end-unreg   (when (and (= "transitionToEnd" (:selector m))
+                               (not *no-repl?*))
                       "    _cxc_atom_unregister(self);")
         parts   (cond-> []
                   end-unreg     (conj end-unreg)
@@ -2206,7 +2214,7 @@
         full-name    (str (:name cls))
         short-name   (let [m (re-find #"_([A-Z][^_]*)$" full-name)]
                        (if m (second m) full-name))
-        atom-register-call (when-not synth?
+        atom-register-call (when-not (or synth? *no-repl?*)
                              (str "\n        _cxc_atom_register(self, \""
                                   short-name "\", \""
                                   full-name "\");"))
@@ -2336,7 +2344,7 @@
         ;; construction so `:atoms` queries from the client side see
         ;; the Main atom and its children as they come up. No-op when
         ;; CXC_REPL isn't set in the environment.
-        repl-start "    _cxc_repl_start();"
+        repl-start (if *no-repl?* "" "    _cxc_repl_start();")
         ;; REPL hold — for programs that would otherwise exit when
         ;; main returns (no dispatch_main, no runloop), keep the
         ;; process alive AND keep draining main queue while
@@ -2784,7 +2792,9 @@
        "// dropped to simulate loss under partial failure. Zero-cost when\n"
        "// chaos is off (atomic_load + double compare, no branch cost on\n"
        "// the hot path's typical zero).\n"
-       "extern _Atomic(double) _cxc_chaos_drop_rate;\n"
+       (if *no-repl?*
+         "#include <stdatomic.h>\nstatic _Atomic(double) _cxc_chaos_drop_rate = 0.0;\n"
+         "extern _Atomic(double) _cxc_chaos_drop_rate;\n")
        "static inline void cxc_send_async(id target, const char *msg_name, void (^block)(void)) {\n"
        "    if (target == nil) return;\n"
        "    double __dr = atomic_load(&_cxc_chaos_drop_rate);\n"
@@ -3220,6 +3230,7 @@
    an `id`-typed subscriber needs the subscriber-class's @interface to
    be in scope when the source's fanout body compiles."
   [prog]
+  (binding [*no-repl?* (boolean (:no-repl? prog))]
   (let [runtime-shape (:runtime-shape prog :dispatch-main)
         runtime-shape-defines (when (= runtime-shape :main-runloop)
                                 "#define CXC_MAIN_RUNLOOP 1")
@@ -3254,6 +3265,7 @@
         ;; not the user's type universe. Reason-box wrappers (_Cxc_R_*)
         ;; and decode-outcome structs (_Cxc_DecodeOutcome_*) likewise.
         reflection-table
+        (when-not *no-repl?*
         (let [esc          (fn [^String s]
                              (-> s
                                  (str/replace "\\" "\\\\")
@@ -3382,16 +3394,17 @@
                  (str phase-blocks "\n")
                  "")
                "    return @\"\";\n"
-               "}\n"))
+               "}\n")))
         ;; S1b 2026-11-29 — restart-menu metadata table. Lives before
         ;; the repl-stub so `_cxc_repl_op_restarts` (defined there)
         ;; can walk the table at request time.
-        restart-table (emit-restart-menu-table prog)
+        restart-table (when-not *no-repl?* (emit-restart-menu-table prog))
         ;; REPL IPC substrate — live-atom registry + Unix-socket listener.
         ;; Always emitted so introspection functions link even in
         ;; non-REPL builds; the listener thread only starts when main()
         ;; sees CXC_REPL ≠ "0" (S0 default-on, 2026-11-28).
         repl-stub
+        (when-not *no-repl?*
         (str "// REPL substrate — live atom registry + Unix-socket listener.\n"
              "// Register / unregister are called from every atom init /\n"
              "// transitionToEnd; the registry is a static NSMutableArray\n"
@@ -4040,7 +4053,7 @@
              "    pthread_detach(tid);\n"
              "    fprintf(stderr, \"cxc-repl: listening on %s\\n\",\n"
              "            _cxc_repl_sock_path_c);\n"
-             "}\n")
+             "}\n"))
         fanout-cat  (emit-fanout-selector-category prog)
         helpers     (when (:needs-runtime? prog) (cxc-runtime-helpers))
         enums       (str/join "\n\n" (map emit-any-enum (:enums prog)))
@@ -4378,4 +4391,4 @@
                                   fanout-cat impls
                                   main-static atom-send-abi
                                   hot-reload-abi
-                                  uikit-delegate main]))))
+                                  uikit-delegate main])))))

@@ -380,11 +380,12 @@
    `{:m-path :bin-path :status :stdout :stderr :cache-hit?}`."
   [{:keys [user-parsed full-parsed]} name out-dir
    {:keys [single-queue? trace? source-path target bundle-overrides
-           extra-sources src-dir]
+           extra-sources src-dir no-repl?]
     :or {single-queue? true trace? false
          target        prelude/default-target
          bundle-overrides {}
-         extra-sources []}}]
+         extra-sources []
+         no-repl?      false}}]
   (let [_        (.mkdirs ^java.io.File (io/file out-dir))
         ;; Resolve the target spec early so lower can read the
         ;; target's `:default-runtime-shape` and the clang step
@@ -401,6 +402,7 @@
                      prelude/desugar-prelude-class-members
                      (lower/lower {:default-runtime-shape
                                    (:default-runtime-shape spec)})
+                     (assoc :no-repl? no-repl?)
                      emit/emit)
         m-file   (io/file out-dir (str name ".m"))
         bin-file (io/file out-dir name)
@@ -417,6 +419,7 @@
                      {:m-src                 m-src
                       :single-queue?         single-queue?
                       :trace?                trace?
+                      :no-repl?              no-repl?
                       :target                target
                       :clang-prefix          (:prefix invocation)
                       :clang-foundation-args (:foundation-args invocation)
