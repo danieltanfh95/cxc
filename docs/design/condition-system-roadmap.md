@@ -2,9 +2,11 @@
 
 Live-editing, condition-system-style fault handling, and
 LLM-as-oracle integration for cxc. Extends the already-landed
-hot-reload substrate (`docs/design/hot-reload.md`) and REPL
-(`.claude/skills/cxc/references/repl.md`) toward Common Lisp
-feature parity on the parts cxc has not yet shipped.
+hot-reload substrate (`docs/design/hot-reload.md`), the
+Trace-capability framing (`docs/design/trace-as-runtime-artifact.md`),
+and the REPL reference (`.claude/skills/cxc/references/repl.md`)
+toward Common Lisp feature parity on the parts cxc has not yet
+shipped.
 
 ## Starting point
 
@@ -12,8 +14,13 @@ Already emitted into every cxc binary:
 
 - Atom registry (`_cxc_atoms_live`, lock, weak-key map) in
   `compiler/src/cxc/emit.clj` around the `repl-stub` block.
-- REPL socket listener on `/tmp/cxc-repl-<pid>.sock` with
-  `ping`, `atoms`, `read`, `send`, `chaos`, `swap` ops.
+- REPL socket listener at
+  `$XDG_RUNTIME_DIR/cxc-repl-<pid>.sock` (falls back to
+  `~/.cache/cxc` then `/tmp`). Default-on since S0; opt out with
+  `CXC_REPL=0`; elide entirely with `cxc compile --no-repl`. The
+  full op catalogue (`query(trace-frontier)`, `append(trace, event)`,
+  trace-recording control, shape sidecar readers) lives in
+  `.claude/skills/cxc/references/repl.md`.
 - `cxc_hot_reload_swap` C hook. Validates class and direct-method
   ownership, dlopens the delta dylib, resolves the symbol, swaps
   the IMP via `method_setImplementation`.
@@ -33,7 +40,7 @@ and S8 come last.
 Each increment has a single success criterion. Nothing is scoped
 by calendar.
 
-### S0 — Default-on REPL, safety guards, swap_batch
+### S0 — Default-on REPL, safety guards, swap_batch — SHIPPED (Nov 2026)
 
 **Changes.**
 
@@ -59,7 +66,7 @@ the REPL socket open at boot, no env var required. `chaos` is
 rejected without `CXC_REPL_CHAOS=1`. `swap_batch` lands four
 method replacements on a test class atomically.
 
-### S1 — Restart menu introspection
+### S1 — Restart menu introspection — SHIPPED (Nov 2026)
 
 Emit per-class metadata that enumerates the transition arms
 reachable from each phase. A static C array, keyed by class name,
@@ -206,7 +213,7 @@ on arm bodies; observation and invariant bodies compile the same
 way at the lowering level but need S2a-v4 before the no-body-file
 flow covers them.
 
-### S3 — Typed send and typed restart
+### S3 — Typed send and typed restart — SHIPPED (Nov 2026)
 
 Selector-type-signature reflection table emitted per class as a
 static C array keyed on class name.
@@ -230,6 +237,18 @@ transition. `restart` invokes a specific arm-tag with typed args
 and the atom lands on the expected phase.
 
 ### S4 — Suspending fault phase
+
+Nov 2026 landed the thinner trace-recording-control sibling of
+this story as `set_pause_on_raise` / `pause` / `resume` on the
+Trace capability (commit `5e92c59`). The F48 end-catch wrapper
+calls `_cxc_atom_pause_from_catch`, which stashes the pre-raise
+snapshot and `dispatch_suspend`s the atom's own_queue when the
+flag is on; the REPL can then inspect, redef, resume. See
+`docs/design/trace-as-runtime-artifact.md` §Pause-on-raise for
+the capability framing. S4 as written below stays open: the
+Trace-cap variant has no grammar sugar, no timeout fallback, no
+per-atom side buffer, no distinct `_cxc_suspended` flag, and no
+dedicated `fault_entered` / `fault_resumed` trace events.
 
 Grammar and runtime addition that turns a `faulted` phase into a
 condition-system restart point. Dispatch for that atom pauses.

@@ -106,13 +106,13 @@ Skills for both humans and agents:
 - `cxc coverage <binary> <trace.jsonl>...` prints the static-vs-fired arm diff.
 - `cxc test <fixture.edn>...` runs the EDN scenario harness (`:arms_contain`, `:arms_absent`, `:arm_count`, `:ordered_after`, `:chaos`).
 - `cxc trace-index <trace.jsonl> <op>` runs scan queries (`atom-of`, `arms-of`, `between`, `count-by-kind`, `tally-arms`).
-- REPL IPC via `/tmp/cxc-repl-<pid>.sock` with ops `read`, `send`, `chaos`, `swap`.
+- REPL as a Trace capability: every binary opens an `AF_UNIX` socket at `$XDG_RUNTIME_DIR/cxc-repl-<pid>.sock` (fallback `~/.cache/cxc`, then `/tmp`) by default; opt out with `CXC_REPL=0`, elide the whole surface at compile time with `--no-repl`. Ops decompose into `query(trace-frontier)` (`atoms`, `read`, `inspect`, `restarts`, `last_error`), `append(trace, event)` (`send`, `send-typed`, `restart`, `chaos`, `swap`, `swap_batch`, `redef`), trace-recording control (`set_pause_on_raise`, `pause`, `resume` — F48 catch suspends the atom's own_queue so inspection sees the pre-raise snapshot), and client-side shape-sidecar readers (`doc`, `browse`, `reflection`, `eval`). Framing in [docs/design/trace-as-runtime-artifact.md](docs/design/trace-as-runtime-artifact.md).
 - Hot-reload via `cxc_hot_reload_swap(cls, sel, dylib, sym)` plus REPL `swap`.
 - Reflection via `class_names`, `phase_names_of`, `method_names_of`.
 - References at [cli-reference.md](.claude/skills/cxc/references/cli-reference.md), [repl.md](.claude/skills/cxc/references/repl.md), [trace-review.md](.claude/skills/cxc/references/trace-review.md).
 
 **Design docs**
-- [docs/design/hot-reload.md](docs/design/hot-reload.md), [docs/design/trace-store.md](docs/design/trace-store.md), [docs/design/trace-annotation.md](docs/design/trace-annotation.md), [docs/design/runtime-shape.md](docs/design/runtime-shape.md).
+- [docs/design/hot-reload.md](docs/design/hot-reload.md), [docs/design/trace-store.md](docs/design/trace-store.md), [docs/design/trace-annotation.md](docs/design/trace-annotation.md), [docs/design/runtime-shape.md](docs/design/runtime-shape.md), [docs/design/trace-as-runtime-artifact.md](docs/design/trace-as-runtime-artifact.md).
 
 **Examples**
 - [docs/examples/](docs/examples/) - programs that exercise live shapes.

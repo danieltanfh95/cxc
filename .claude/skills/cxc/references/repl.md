@@ -1,6 +1,8 @@
-# REPL — live introspection and perturbation
+# REPL — the Trace capability
 
-Every cxc binary opens an in-process REPL socket at startup by default. The socket serves a line-based protocol for atom introspection (`:atoms`, `:read`), message injection (`:send`), runtime perturbation (`:chaos`), and hot-reload swap (`:swap`, `:swap_batch`). The intended use is interactive authoring, live debugging, and residuality probing. Traces are the post-hoc record, the REPL is the live perturbation hand.
+Every cxc binary opens an in-process REPL socket at startup by default. The REPL is the live window on the binary's **Trace capability**: every op decomposes into either `query(trace-frontier)` (read current state) or `append(trace, event)` (perturb the running program). A third slice, `trace-recording control`, toggles how the trace itself records F48 catches; a fourth slice, `shape (edit-time, client-side)`, reads the `.shape.json` sidecar for whole-program inspection. Full framing in [docs/design/trace-as-runtime-artifact.md](../../../../docs/design/trace-as-runtime-artifact.md). Traces are the post-hoc record; the REPL is the live perturbation hand.
+
+Capability contract: `--no-repl` on `cxc compile` elides the whole surface (listener, ops, Trace flag/set, F48 pause hook). The default build opens the socket at `main()` entry. A binary without the capability is a binary without a Trace capability.
 
 ## Starting the REPL
 
@@ -32,7 +34,8 @@ A babashka client ships at `compiler/tools/cxc-repl.bb`:
 cxc-repl 48219 ping
 cxc-repl 48219 atoms
 
-# Auto-resolve the newest cxc-repl socket under /tmp
+# Auto-resolve the newest cxc-repl socket in the client's base-dir chain
+# ($XDG_RUNTIME_DIR, then ~/.cache/cxc, then /tmp)
 cxc-repl auto atoms
 
 # Interactive session — reads stdin lines, pipes op → response
@@ -47,19 +50,58 @@ Any client that speaks `AF_UNIX` + line framing works. The protocol is deliberat
 
 ## Ops
 
+Grouped by the Trace-capability primitive they realise. Mirrors the client help text at `compiler/tools/cxc-repl.bb`.
+
+### Protocol liveness
+
 | Op | Args | Returns |
 |---|---|---|
 | `ping` | — | `pong` |
-| `atoms` | — | JSON array of `{id, class, phase}` for every live atom |
+
+### `query(trace-frontier)` — peek at current state
+
+| Op | Args | Returns |
+|---|---|---|
+| `atoms` | — | JSON array of `{id, class, phase, paused}` for every live atom |
 | `read` | `<atom-id> <field-or-obs>` | stringified value |
-| `send` | `<atom-id> <selector>` | `ok` after enqueue (zero-arg only in this slice) |
+| `inspect` | `<atom-id>` | JSON object `{ivar-name: stringified-value}` for every direct ivar |
+| `restarts` | `<atom-id>` | JSON array of `{selector, has_guard, wildcard}` for arms open at the atom's current phase |
+| `last_error` | `<atom-id>` | JSON object `{name, reason, selector, phase}` for the last F48-caught exception, or `null` if none |
+| `eval` | `<atom-id> <expr>` | stringified value from client-side mini-Pratt arith/cmp interpreter over the atom's field env (read-only) |
+
+### `append(trace, event)` — perturb the running program
+
+| Op | Args | Returns |
+|---|---|---|
+| `send` | `<atom-id> <selector>` | `ok` after enqueue (dispatch onto the atom's own_queue) |
+| `send-typed` | `<atom-id> <selector> <json-args>` | `ok` after enqueue, JSON args encoded via selector-type reflection |
+| `restart` | `<atom-id> <arm-tag>` | `ok` after validated restart via the rrm layer |
 | `chaos` | `<rate>` (0.0 – 1.0) | `chaos:drop_rate=<rate>`, gated on `CXC_REPL_CHAOS=1` |
 | `swap` | `<class> <selector> <dylib> <symbol>` | `ok` or `error:swap:rc=<n>` |
 | `swap_batch` | `<class> <dylib> <sel1> <sym1> <sel2> <sym2> ...` | `ok:<N>` or `error:swap_batch:rc=<n>:idx=<i>` |
-| `inspect` | `<atom-id>` | JSON object `{ivar-name: stringified-value}` for every direct ivar |
-| `restarts` | `<atom-id>` | JSON array of `{selector, has_guard, wildcard}` for arms open at the atom's current phase |
+| `redef` | `<src.cxc> <Class> <selector>` | client-side: compile the source, then `swap`. Pipeline convenience over `swap`. |
 
-`<atom-id>` is the hex pointer string returned by `:atoms` (e.g. `0x104936060`). Selectors are the C-level ObjC selector names, which for a cxc arm `running <: bump -> running` are just `bump`. Multi-arg messages encode their selector as `nameWitharg1:arg2:` under the cxc emission convention; those aren't callable from the REPL in the current slice (:send accepts zero-arg only).
+### Trace-recording control (append side, no event)
+
+Toggles how the trace itself records F48 catches, and the companion out-of-band queue holds. See [trace-as-runtime-artifact.md](../../../../docs/design/trace-as-runtime-artifact.md) §Pause-on-raise.
+
+| Op | Args | Returns |
+|---|---|---|
+| `set_pause_on_raise` | `<0\|1>` | `on` or `off`. When on, the F48 end-catch wrapper early-returns after stashing the pre-raise snapshot and suspending the atom's own_queue, instead of running the companion-dispatch + teardown + rethrow path. |
+| `pause` | `<atom-id>` | `paused`. Explicit queue suspend outside F48; useful before a `send` to hold the message. |
+| `resume` | `<atom-id>` | `resumed`. Removes from the paused set and resumes the queue; queued blocks drain in order. A second raise re-enters pause-on-raise if the flag is still set. |
+
+### Shape (edit-time, client-side, from the `.shape.json` sidecar)
+
+These ops read the shape sidecar next to the binary; the binary is not consulted. The sidecar is written during `cxc compile`.
+
+| Op | Args | Returns |
+|---|---|---|
+| `doc` | `<Class>` or `<Class>.<selector>` | class layout, or one arm's guard + source location |
+| `browse` | — | whole-program tree (classes → phases → arms) |
+| `reflection` | `<query> [cls]` | `class_names`, `phase_names_of`, `method_names_of`, `field_names_of` queries |
+
+`<atom-id>` is the hex pointer string returned by `atoms` (e.g. `0x104936060`). Selectors are the C-level ObjC selector names, which for a cxc arm `running <: bump -> running` are just `bump`. Multi-arg messages encode their selector as `nameWitharg1:arg2:` under the cxc emission convention; `send` accepts zero-arg only, `send-typed` carries JSON args.
 
 `:read` uses KVC (`valueForKey:`). This covers:
 
@@ -82,8 +124,7 @@ Chaos + trace pairs for residuality analysis:
 ./my-binary > /tmp/baseline.jsonl
 
 # Chaotic trace — 10% async-send drop rate
-rm -f /tmp/cxc-repl-*.sock
-CXC_REPL=1 CXC_TRACE_PATH=/tmp/chaos.jsonl ./my-binary &
+CXC_REPL_CHAOS=1 CXC_TRACE_PATH=/tmp/chaos.jsonl ./my-binary &
 cxc-repl auto chaos 0.1
 # … let it run …
 pkill -f my-binary
@@ -110,12 +151,11 @@ cxc> read 0x104936060 current_phase
 
 ## Deferred ops
 
-- `:send` with typed args — needs a JSON → ObjC encoder keyed on selector-type-signature reflection. Roadmap S3 in `docs/design/condition-system-roadmap.md`.
-- `:restarts <atom>` with guard-eval — current S1c returns `has_guard` as authoring intent, not live guard state. Live guard evaluation lands with S4 suspending-fault-phase work.
-- `:faults` / `:resume` — suspending fault phase hooks. Roadmap S4.
+- `restarts <atom>` with guard-eval — current implementation returns `has_guard` as authoring intent, not live guard state. Live guard evaluation stays open on condition-system roadmap S4.
+- Grammar-level `faulted(err: ErrorRec) suspend` phase + timeout-fallback + per-atom side-buffer — the Nov 2026 landing (`set_pause_on_raise`, `pause`, `resume`) is the thinner trace-recording-control sibling. See [trace-as-runtime-artifact.md](../../../../docs/design/trace-as-runtime-artifact.md) §Pause-on-raise for the capability framing and condition-system-roadmap.md §S4 for the richer story.
 - `:branch <viewer-counterfactual>` — timeline branching. Lives in the trace viewer, not the runtime.
 
-The IPC substrate doesn't change for any of these. Each is a new case in `_cxc_repl_handle` plus whichever emission/runtime pieces back it. Hot-reload swap (`:swap`, `:swap_batch`) is shipped as of S0; the daemon-side delta compile pipeline that produces loadable dylibs is the next increment (roadmap S2, `docs/design/hot-reload.md`).
+The IPC substrate doesn't change for any of these. Each is a new case in `_cxc_repl_handle` plus whichever emission/runtime pieces back it. Hot-reload swap (`swap`, `swap_batch`) is shipped as of S0; the daemon-side delta compile pipeline that produces loadable dylibs is the next increment (roadmap S2, `docs/design/hot-reload.md`).
 
 ## Wiring into replsh
 
