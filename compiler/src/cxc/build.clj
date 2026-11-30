@@ -555,6 +555,48 @@
   (let [{:keys [exit out err]} (shell/sh bin-path)]
     {:exit exit :stdout out :stderr err}))
 
+(defn lower-source
+  "S2a-v2 2026-11-30 — run the full parse → resolve → desugar →
+   plugin-rewrite → lower pipeline on cxc source and return the
+   lowered program (what `emit/emit` consumes).  No emit, no clang,
+   no disk writes.  `cxc.hot-reload` uses this to pull a class +
+   method AST out of a source file for delta generation.
+
+   Pipeline must mirror `compile-source-to-file`'s pre-emit chain
+   byte-for-byte or the delta-extracted method body would diverge
+   from the host's lowered form."
+  ([source]
+   (lower-source source {}))
+  ([source {:keys [target] :or {target prelude/default-target}}]
+   (let [spec    (or (target/spec target)
+                     (throw (ex-info (str "unknown target: " target
+                                          ". Known: "
+                                          (str/join ", " (target/known-targets)))
+                                     {:target target})))
+         parsed  (parse/parse source)
+         _       (validate-imports parsed)
+         _       (prelude/validate-no-prelude-collisions! parsed)
+         parsed  (plugin-manifest/rewrite-print-to-console-write parsed)
+         parsed  (plugin-manifest/validate-no-print-remaining! parsed)
+         parsed  (plugin-manifest/absorb-atom-foreign-blocks parsed)
+         parsed  (plugin-manifest/synthesize-plugin-wrapper-atom parsed)
+         _       (plugin-manifest/validate-plugin-capability-uses! parsed)
+         parsed  (plugin-manifest/rewrite-objc-type-aliases parsed)
+         mm      (plugin-manifest/extract parsed)
+         _       (plugin-manifest/validate-plugin-symbol-refs! parsed mm)
+         _       (plugin-manifest/validate-plugin-callbacks! parsed mm)
+         parsed  (plugin-manifest/rewrite-plugin-refs parsed mm)
+         parsed  (plugin-manifest/rewrite-foreign-alias-fields parsed)
+         enriched (-> [{:module :main :nodes parsed}]
+                      resolve/resolve-references
+                      first
+                      :nodes)
+         prelude-nodes (process-prelude-nodes target)
+         full    (into (vec prelude-nodes) enriched)]
+     (-> full
+         prelude/desugar-prelude-class-members
+         (lower/lower {:default-runtime-shape (:default-runtime-shape spec)})))))
+
 ;; ---------------------------------------------------------------------------
 ;; Multi-file compile (F51 L3b(b.ii)-3 — per-module AST-in path)
 ;;

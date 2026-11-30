@@ -85,22 +85,52 @@ state. `inspect` round-trips every ivar.
 Binary side is already shipped. This increment adds the daemon
 pipeline specified in `docs/design/hot-reload.md` §Pipeline sketch.
 
-New compiler surface:
+**S2a, shipped.** `compiler/src/cxc/delta_emit.clj` with
+`delta-module-raw [cls-name sel-name c-body]` that assembles a
+delta `.m` exporting `cxc_hotreload_<cls>_<sel>` from a caller-
+provided C body. Clang-shared build to `delta-<hash>.dylib` via
+`clang -dynamiclib -undefined dynamic_lookup`. Swap pipeline proven
+end-to-end: baseline bump increments `n`, swap lands, post-swap
+bumps fire the delta IMP (NSLog + stderr marker) and leave `n`
+unchanged.
 
-- `compiler/src/cxc/delta_emit.clj`. Emit target `emit-delta-m`
-  producing a one-file `.m` exporting
-  `cxc_hotreload_<cls>_<sel>` as free functions parameterized by
-  `self`. Mirrors the normal arm-impl emission, parameterized
-  substitution for the implicit receiver.
-- Extend `compiler/src/cxc/daemon.clj` protocol with
-  `cmd: watch-start {src_dir, binary_pid}` and
-  `cmd: watch-stop`. One-level file watch, no recursive walk.
-- New ns `compiler/src/cxc/hot_reload.clj`. AST diff against the
-  last successful compile, identify the changed method set, call
-  `emit-delta-m`, clang-shared to `delta-<hash>.dylib`, open the
-  binary's REPL socket, send `swap_batch`, report dlerror /
-  method-not-found back.
-- `compiler/tools/cxc-hotreload-save.bb` as the editor hook.
+**S2a-v2, shipped.** Public `cxc hot-reload <source.cxc> <class>
+<selector> [<out-dir>] [--body-file <body.c>]` CLI
+(`compiler/src/cxc/hot_reload.clj`). Lowers the source to AST,
+finds the class, writes a delta `.m` to the out-dir, clang-builds a
+`.dylib`, prints the dylib path. `--body-file` overrides the
+auto-extracted body with caller-written C — used today because
+auto-extraction (next bullet) is not yet complete. Phase constants
+emit with external linkage (`NSString * const k…` dropped `static`)
+so a future delta's `extern` decls resolve to the host's pinned
+pointers at dlopen. `emit/emit-interface`, `emit/emit-method-body`,
+`emit/emit-phase-constants-extern` exposed as public helpers.
+
+**S2a-v3, open.** Lift the method body out of the lowered IR so
+`cxc hot-reload` without `--body-file` produces a dylib for
+arbitrary bodies. Blocked on a sidecar ABI header pipeline: the
+host's method body references prelude types (`_Cxc_Optional_T`,
+atom state structs), runtime helpers (`_cxc_state_commit`,
+`_cxc_atom_register`), and trace macros (`CXC_TRACE_EX`) which
+need to be visible in the delta TU. Options sketched:
+(a) emit a per-compile `<binary>.cxc-abi.h` sidecar that captures
+every pre-implementation declaration, delta `#include`s it;
+(b) gate the `.m`'s @implementation blocks, `main()`, and
+non-static definitions behind `#ifndef CXC_DELTA_MODE` so the
+delta `#include`s the host `.m` directly; (c) class-rename clone
+with ivar-layout matching. (a) is the cleanest refactor.
+
+**S2b, next.** Extend `compiler/src/cxc/daemon.clj` with
+`cmd: watch-start {src_dir, binary_pid}` and `cmd: watch-stop`.
+One-level file watch via `java.nio.file.WatchService`, no
+recursive walk.
+
+**S2c.** AST diff against the last successful compile, identify
+the changed method set, drive `cxc hot-reload` per changed method,
+open the binary's REPL socket, send `swap_batch`, report dlerror /
+method-not-found back.
+
+**S2d.** `compiler/tools/cxc-hotreload-save.bb` as the editor hook.
 
 **Success criterion.** Edit an observation body in a `.cxc` file,
 save, next observation read from the running binary returns the

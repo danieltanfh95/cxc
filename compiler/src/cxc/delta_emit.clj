@@ -5,14 +5,12 @@
    loadable dylib; the running binary's REPL `swap` op resolves the
    symbol and calls `method_setImplementation`.
 
-   Current slice (Phase 1): the caller supplies the method body as
-   a raw C string.  A follow-on landing lifts the body out of the
-   lowered IR so `(delta-module prog cls sel)` is self-sufficient.
-   This phase is still useful by itself — it is the piece every
-   downstream slice composes with, and it lets the pipeline (file
-   watcher → clang → dlopen → method_setImplementation) be smoke-
-   tested against a known body before body-extraction complexity
-   is introduced.
+   Two entry points:
+     - `delta-module-raw` — caller supplies the method body as a raw
+       C string (useful for pipeline smoke tests with a known body)
+     - `delta-module` — takes the lowered class + method AST and
+       extracts the body using `emit/emit-method-body`; the delta is
+       self-sufficient given the class AST
 
    Hot-reload IMP calling convention mirrors ObjC's `objc_msgSend`:
      void IMP(id self, SEL _cmd, ...args...)
@@ -25,7 +23,8 @@
 
    ObjC selector colons (`foo:bar:`) are not valid C identifier
    characters; `sanitize-sel` maps them to underscores."
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [cxc.emit :as emit]))
 
 (defn sanitize-sel
   "Map an ObjC selector to a C-identifier-safe symbol suffix.
@@ -41,37 +40,67 @@
   [cls-name sel-name]
   (str "cxc_hotreload_" cls-name "_" (sanitize-sel sel-name)))
 
-(defn delta-module
-  "Assemble a delta `.m` string exporting one hot-reload symbol.
+(def ^:private header
+  "Standard delta TU prelude: Foundation for @class / ARC, objc/runtime
+   for class-dispatch casts, objc/message for objc_msgSend."
+  (str "#import <Foundation/Foundation.h>\n"
+       "#include <objc/runtime.h>\n"
+       "#include <objc/message.h>\n"))
 
-   `cls-name` and `sel-name` identify the method being replaced.
-   `c-body` is the raw C statements for the new method body; it
-   runs with `self` (id) and `_cmd` (SEL) in scope.  Follow-on
-   landings will derive `c-body` from a lowered method node.
-
-   The emitted TU is minimal by design: Foundation + objc/runtime
-   headers, the class forward-declared via `@class` so `self` has
-   a bearing type the compiler accepts, and the free function.
-   `clang -dynamiclib -undefined dynamic_lookup` fills in any
-   ivar / helper symbol the body references against the host
-   binary at dlopen time.
-
-   The forward-declared class gives us enough for selector dispatch
-   via `objc_msgSend`-style casts.  Direct ivar access (`_phase`,
-   `_n`, …) is NOT supported in this slice — the body must go
-   through `valueForKey:`/`setValue:forKey:` or objc_msgSend if it
-   needs to read/write ivars.  Lifting ivar access into the delta
-   is a follow-on (the host binary's class `@interface` would need
-   to be visible, or the delta would duplicate it)."
+(defn delta-module-raw
+  "Assemble a delta `.m` string from a raw method body.  Used when
+   the caller already has a hand-crafted body (pipeline smoke tests,
+   S2d harness); production hot-reload calls `delta-module` which
+   lifts the body out of a lowered class AST."
   [cls-name sel-name c-body]
   (let [sym (hotreload-symbol cls-name sel-name)]
-    (str "// S2a 2026-11-29 — hot-reload delta module.\n"
-         "// Target: -[" cls-name " " sel-name "]\n"
+    (str "// hot-reload delta (raw body) — target -[" cls-name " " sel-name "]\n"
          "// Entry point: " sym "\n"
-         "#import <Foundation/Foundation.h>\n"
-         "#include <objc/runtime.h>\n"
-         "#include <objc/message.h>\n"
+         header
          "@class " cls-name ";\n"
          "void " sym "(id self, SEL _cmd) {\n"
          c-body
+         "\n}\n")))
+
+(defn- find-method
+  "Locate the method on a class by its C-level selector name.
+   Returns the method node or nil."
+  [cls sel-name]
+  (first (filter #(= sel-name (str (:selector %))) (:methods cls))))
+
+(defn delta-module
+  "Assemble a delta `.m` string from a lowered class AST.  Emits
+   the host's @interface (for ivar access + selector dispatch
+   type-check), extern decls for every phase constant (dyld binds
+   at dlopen so pointer-eq phase guards keep working), and the
+   method body extracted via `emit/emit-method-body`.  The free
+   function `cxc_hotreload_<Cls>_<sel>` is the IMP's entry point.
+
+   `cls` is a lowered class node (what emit.clj consumes).
+   `sel-name` is the C-level selector (e.g. `\"bump\"`).
+
+   Returns the delta source as a string.  Throws when the class has
+   no method matching `sel-name`.
+
+   Non-goals this slice: multi-method deltas, cross-class references
+   (callouts to other atom classes), typed arg selectors.  Each is a
+   separate follow-on; the current emission runs any zero-arg
+   selector whose body touches only its own atom's ivars + phase."
+  [cls sel-name]
+  (let [cls-name  (str (:name cls))
+        method    (find-method cls sel-name)
+        _         (when-not method
+                    (throw (ex-info "no such method on class"
+                                    {:class cls-name :selector sel-name})))
+        sym       (hotreload-symbol cls-name sel-name)
+        iface     (emit/emit-interface cls)
+        externs   (or (emit/emit-phase-constants-extern cls) "")
+        body      (emit/emit-method-body method)]
+    (str "// hot-reload delta — target -[" cls-name " " sel-name "]\n"
+         "// Entry point: " sym "\n"
+         header
+         (when (seq externs) (str externs "\n\n"))
+         iface "\n\n"
+         "void " sym "(id self, SEL _cmd) {\n"
+         body
          "\n}\n")))

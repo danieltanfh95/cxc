@@ -33,6 +33,13 @@ command_tokens=1
 positional_paths=true
 case "$subcommand" in
   compile|view|trace-filter|trace-diff) ;;
+  hot-reload)
+    # Only positions 1 (source.cxc) and 4 (out-dir) are paths; class
+    # + selector at positions 2/3 are identifiers.  The wrapper is
+    # written for all-paths-or-no-paths; opt out of blanket rewriting
+    # and absolutify positions 1 and 4 manually below.
+    positional_paths=false
+    ;;
   trace)
     case "${2:-}" in
       view) command_tokens=2 ;;
@@ -85,6 +92,16 @@ if [[ "${rewritten[0]:-}" == trace ]]; then
     view) rewritten=("view" "${rewritten[@]:2}") ;;
     serve) entrypoint=cxc.trace-view; rewritten=("${rewritten[@]:2}") ;;
   esac
+fi
+
+# hot-reload: absolutify source (arg 1) and out-dir (arg 4) only.
+if [[ "${rewritten[0]:-}" == "hot-reload" ]]; then
+  if [[ -n "${rewritten[1]:-}" ]]; then
+    rewritten[1]="$(absolute_path "${rewritten[1]}")"
+  fi
+  if [[ -n "${rewritten[4]:-}" ]]; then
+    rewritten[4]="$(absolute_path "${rewritten[4]}")"
+  fi
 fi
 
 cd "$COMPILER_DIR"

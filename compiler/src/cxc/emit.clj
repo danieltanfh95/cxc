@@ -2022,7 +2022,15 @@
 
 (declare init-signature)
 
-(defn- emit-interface [cls]
+(defn emit-interface
+  "Emit the ObjC `@interface <Atom> : <Super> { ... } ... @end` block
+   for an atom class. Includes @property decls, custom init signature,
+   and all message handler signatures.
+
+   Public because hot-reload delta modules need the class @interface
+   visible in the delta TU so ivar access + selector dispatch
+   type-check against the host's class."
+  [cls]
   (let [props     (->> (:properties cls)
                        (map emit-property)
                        (map #(str "  " %))
@@ -2059,12 +2067,16 @@
        (init-with-parts-str init-params :name
                             #(str "(" (:c-type %) ")" (c-safe-id (:name %))))))
 
-(defn- emit-method-impl [m]
+(defn emit-method-body
+  "S2a-v2 2026-11-30 — body-only C text for a method node, no signature
+   wrapper. The same assembly the host uses inside `emit-method-impl`'s
+   `{ ... }`: prelude, arm-indexed body statements, optional
+   dispatcher-tail no_arm trace, and transitionToEnd's atom-unregister
+   hook. `cxc.delta-emit/delta-module` wraps this into a free function
+   body for hot-reload.  Public because hot-reload pulls it from
+   outside emit.clj."
+  [m]
   (let [prelude (:prelude m)
-        ;; Assign :arm-index by position within the dispatch group so
-        ;; two arms on the same selector (guarded + fallthrough) can be
-        ;; told apart in the trace. Non-branch statements pass through
-        ;; unchanged; arm-index only lands on :transition-branch nodes.
         body    (loop [acc [] i 0 xs (:body m)]
                   (if (empty? xs)
                     acc
@@ -2072,21 +2084,9 @@
                       (if (= :transition-branch (:node x))
                         (recur (conj acc (assoc x :arm-index i)) (inc i) (rest xs))
                         (recur (conj acc x) i (rest xs))))))
-        ;; When the body dispatches via transition-branches, emit a
-        ;; tail `CXC_TRACE_EX("no_arm", ...)` before the implicit
-        ;; return so the trace records phase-mismatched or
-        ;; guard-missed messages that would otherwise silently drop
-        ;; (methods without `:coverage-abort` return silently when no
-        ;; arm's `if(guard){...}` matches). Zero cost under !CXC_TRACE_ENABLED.
         dispatcher?  (some #(= :transition-branch (:node %)) body)
         tail-trace   (when dispatcher?
                        "    CXC_TRACE_EX(\"no_arm\", nil, self, [NSStringFromSelector(_cmd) UTF8String], \"tail\");")
-        ;; REPL hook: transitionToEnd drops the atom out of the live
-        ;; registry before cleanup runs so introspection reflects the
-        ;; cascade in flight. Zero cost when CXC_REPL isn't set — the
-        ;; registry is a static NSMutableArray initialised lazily by
-        ;; _cxc_atom_register, and unregister on a nil registry is a
-        ;; no-op (Cocoa nil-messaging).
         end-unreg   (when (= "transitionToEnd" (:selector m))
                       "    _cxc_atom_unregister(self);")
         parts   (cond-> []
@@ -2094,9 +2094,12 @@
                   (seq prelude) (conj (emit-body 4 prelude))
                   (seq body)    (conj (emit-body 4 body))
                   tail-trace    (conj tail-trace))]
-    (str (method-signature m) " {\n"
-         (str/join "\n" parts)
-         "\n}")))
+    (str/join "\n" parts)))
+
+(defn- emit-method-impl [m]
+  (str (method-signature m) " {\n"
+       (emit-method-body m)
+       "\n}"))
 
 (defn- phase-const->name-map
   "S1b 2026-11-29 — build `{const-name -> phase-name}` from a class's
@@ -2222,16 +2225,36 @@
          (str/join "\n\n" body-blocks)
          "\n@end")))
 
-(defn- emit-phase-constants
-  "File-scope `static NSString * const k<Atom>_phase_<name> = @\"<name>\";`
-   lines, one per phase. Canonicalized: two reads of the same constant
-   compare pointer-equal, so `_phase == kFoo_phase_alive` is O(1) with
-   no `isEqualToString:` dispatch."
+(defn emit-phase-constants-extern
+  "S2a-v2 2026-11-30 — `extern NSString * const k<Atom>_phase_<name>;`
+   declarations, one per phase. Used by hot-reload delta modules to
+   see the host's pinned phase-constant pointers; dyld resolves each
+   at dlopen via `-undefined dynamic_lookup`, keeping the delta's
+   `_phase == k...` pointer comparisons semantically equivalent to
+   the host's."
   [cls]
   (when (seq (:phase-constants cls))
     (->> (:phase-constants cls)
          (map (fn [pc]
-                (str "static NSString * const " (:name pc)
+                (str "extern NSString * const " (:name pc) ";")))
+         (str/join "\n"))))
+
+(defn- emit-phase-constants
+  "File-scope `NSString * const k<Atom>_phase_<name> = @\"<name>\";`
+   lines, one per phase. Canonicalized: two reads of the same constant
+   compare pointer-equal, so `_phase == kFoo_phase_alive` is O(1) with
+   no `isEqualToString:` dispatch.
+
+   S2a-v2 2026-11-30 — dropped `static` so each constant has external
+   linkage. Hot-reload delta modules declare `extern NSString * const
+   kFoo_phase_bar;` and resolve to the host's pinned pointer at
+   dlopen via `-undefined dynamic_lookup`, keeping pointer-equality
+   phase comparisons correct across the dylib boundary."
+  [cls]
+  (when (seq (:phase-constants cls))
+    (->> (:phase-constants cls)
+         (map (fn [pc]
+                (str "NSString * const " (:name pc)
                      " = @\"" (escape-c-string (:value pc)) "\";")))
          (str/join "\n"))))
 

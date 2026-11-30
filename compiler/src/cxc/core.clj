@@ -10,6 +10,7 @@
      cxc test         <fixture.edn> [<fixture.edn>...]
      cxc trace-index  <trace.jsonl> <op> [args...]
      cxc view         [<trace.jsonl>] [--port=N]
+     cxc hot-reload   <source.cxc> <class> <selector> [<out-dir>]
      cxc help         [<subcommand>]
 
    For backward compatibility with the pre-subcommand invocation, if the
@@ -116,6 +117,9 @@
    "view"         {:handler #'run-view
                    :synopsis "open the browser-based trace viewer"
                    :help     #(run-view ["--help"])}
+   "hot-reload"   {:handler (fn [args] ((requiring-resolve 'cxc.hot-reload/run) args))
+                   :synopsis "compile a one-method delta dylib for REPL :swap"
+                   :help     (fn [] ((requiring-resolve 'cxc.hot-reload/run) ["--help"]))}
    "help"         {:handler #'run-help
                    :synopsis "show this help, or `cxc help <subcommand>`"}))
 
