@@ -3412,6 +3412,24 @@
          ;; hickey-cycle-312 Phase 1 — Seq `.fold(init, (acc, elem) => body)`.
          lower-seq-fold-call
          lambda-body-stmts unbox-prelude-for-element)
+
+(defn- resolve-lambda-arg-node
+  "hickey-cycle-314 Q9 Gap B — unwrap a lambda held by one or more
+   aliases so a lambda consumer (`.for_each` / `.filter` / `.sort_by`
+   / `.map` / `.map_indexed` / `.fold`) sees the lambda node at the
+   call-arg position even when the user routed it through
+   `alias key_fn :- (x => x.k)`. Follows an alias chain up to 8 hops
+   (cycle-break guard; practice sees 1-2); any non-ident or
+   undeferred ident short-circuits to the original node."
+  [arg-value-node ctx]
+  (loop [n arg-value-node depth 0]
+    (cond
+      (> depth 8) n
+      (and (= :ident (:node n))
+           (contains? (:deferred-lambdas ctx) (:name n)))
+      (recur (get-in ctx [:deferred-lambdas (:name n) :lambda])
+             (inc depth))
+      :else n)))
 (declare param-envelope-eligible? param-tk param-c-type
          method-return-envelope? method-return-c-type)
 
@@ -3579,11 +3597,18 @@
                          (= :seq-container
                             (:kind (env/env-lookup ctx :atom-env (:atom target-ty)))))
         iter-cont?  (or list-cont? seq-cont?)
+        ;; Q9 Gap B — one-arg lambda-consumer predicates resolve through
+        ;; deferred-lambdas so `alias key_fn :- (x => k); xs.sort_by(key_fn)`
+        ;; still hits the consumer path. See resolve-lambda-arg-node above.
+        arg0-lambda (and (seq args)
+                         (resolve-lambda-arg-node (get-in args [0 :value]) ctx))
+        arg1-lambda (and (< 1 (count args))
+                         (resolve-lambda-arg-node (get-in args [1 :value]) ctx))
         for-each-with-lambda?
         (and iter-cont?
              (= "for_each" method-name)
              (= 1 (count args))
-             (= :lambda (get-in args [0 :value :node])))
+             (= :lambda (:node arg0-lambda)))
         ;; A5 (2026-09-03) — `xs.filter(x => body)` on a List container.
         ;; Same shape as for_each: lambda body → ObjC block, unbox
         ;; prelude for typed access to the element. Filter block
@@ -3593,7 +3618,7 @@
         (and (or iter-cont? set-cont?)
              (= "filter" method-name)
              (= 1 (count args))
-             (= :lambda (get-in args [0 :value :node])))
+             (= :lambda (:node arg0-lambda)))
         ;; 2026-09-17 — `xs.sort_by(x => x.field)` mirror of filter,
         ;; returning int64_t sort keys instead of BOOL. List-only
         ;; (Seq has no sort_by at 307a MVP).
@@ -3601,7 +3626,7 @@
         (and list-cont?
              (= "sort_by" method-name)
              (= 1 (count args))
-             (= :lambda (get-in args [0 :value :node])))
+             (= :lambda (:node arg0-lambda)))
         ;; hickey-cycle-294 — `.map(x => body)` closes spec drift at
         ;; §5.6.1 line 7578. One-arg lambda, body returns element type,
         ;; result is a fresh List of the same element type. Scope at
@@ -3611,7 +3636,7 @@
         (and list-cont?
              (= "map" method-name)
              (= 1 (count args))
-             (= :lambda (get-in args [0 :value :node])))
+             (= :lambda (:node arg0-lambda)))
         ;; hickey-cycle-294 — `.map_indexed((v, i) => body)`. Two-arg
         ;; lambda; v is unboxed to element type, i bound as int64_t.
         ;; Returns fresh List of element type (same scope restriction
@@ -3621,8 +3646,8 @@
         (and list-cont?
              (= "map_indexed" method-name)
              (= 1 (count args))
-             (= :lambda (get-in args [0 :value :node]))
-             (= 2 (count (get-in args [0 :value :params]))))
+             (= :lambda (:node arg0-lambda))
+             (= 2 (count (:params arg0-lambda))))
         ;; hickey-cycle-307a — `.map(e => expr)` / `.flat_map(e => expr)`
         ;; on a Seq container. Each builds an ObjC block with the
         ;; correct return type (id / id) and unboxes the element
@@ -3632,12 +3657,12 @@
         (and seq-cont?
              (= "map" method-name)
              (= 1 (count args))
-             (= :lambda (get-in args [0 :value :node])))
+             (= :lambda (:node arg0-lambda)))
         seq-flat-map-with-lambda?
         (and seq-cont?
              (= "flat_map" method-name)
              (= 1 (count args))
-             (= :lambda (get-in args [0 :value :node])))
+             (= :lambda (:node arg0-lambda)))
         ;; hickey-cycle-312 Phase 1 — `.fold(init, (acc, elem) => body)` on
         ;; a Seq container. Two-arg lambda; first arg is any expression
         ;; whose inferred type-kw determines U (the accumulator /
@@ -3649,8 +3674,8 @@
         (and seq-cont?
              (= "fold" method-name)
              (= 2 (count args))
-             (= :lambda (get-in args [1 :value :node]))
-             (= 2 (count (get-in args [1 :value :params]))))
+             (= :lambda (:node arg1-lambda))
+             (= 2 (count (:params arg1-lambda))))
         method-info
         (cond
           (and (map? target-ty) (:record target-ty))
@@ -3777,23 +3802,23 @@
                "`T` nullable.")
           call-node))
     (if for-each-with-lambda?
-      (lower-for-each-call target-lo target-ty (get-in args [0 :value]) ctx)
+      (lower-for-each-call target-lo target-ty arg0-lambda ctx)
       (if filter-with-lambda?
-        (lower-filter-call target-lo target-ty (get-in args [0 :value]) ctx)
+        (lower-filter-call target-lo target-ty arg0-lambda ctx)
       (if sort-by-with-lambda?
-        (lower-sort-by-call target-lo target-ty (get-in args [0 :value]) ctx)
+        (lower-sort-by-call target-lo target-ty arg0-lambda ctx)
       (if map-with-lambda?
-        (lower-map-call target-lo target-ty (get-in args [0 :value]) ctx)
+        (lower-map-call target-lo target-ty arg0-lambda ctx)
       (if map-indexed-with-lambda?
-        (lower-map-indexed-call target-lo target-ty (get-in args [0 :value]) ctx)
+        (lower-map-indexed-call target-lo target-ty arg0-lambda ctx)
       (if seq-map-with-lambda?
-        (lower-seq-map-call target-lo target-ty (get-in args [0 :value]) ctx)
+        (lower-seq-map-call target-lo target-ty arg0-lambda ctx)
       (if seq-flat-map-with-lambda?
-        (lower-seq-flat-map-call target-lo target-ty (get-in args [0 :value]) ctx)
+        (lower-seq-flat-map-call target-lo target-ty arg0-lambda ctx)
       (if seq-fold-with-lambda?
         (lower-seq-fold-call target-lo target-ty
                              (get-in args [0 :value])
-                             (get-in args [1 :value])
+                             arg1-lambda
                              ctx)
       ;; F37 Landing 2 — `.as()` on a record with primitive-byte-eligible
       ;; fields dispatches to `<Record>_cxc_as_bytes(target)`. Fires
@@ -8001,15 +8026,32 @@
                         " `" nm
                         "`; use `self." nm
                         "` to refer to the atom member explicitly")))
-        expr    (:expr node)
-        rhs-lo  (lower-expr expr ctx)
-        rhs-tk  (infer-type expr ctx)
-        ct      (type-kw->c-type rhs-tk expr)
-        decl    {:node :var-decl :name nm :c-type ct :rhs rhs-lo}
-        ctx'    (-> ctx
-                    (update :locals assoc nm rhs-tk)
-                    (update :alias-names (fnil conj #{}) nm))]
-    [decl ctx']))
+        expr    (:expr node)]
+    (if (or (and (= :lambda (:node expr)) (seq (:params expr)))
+            (and (= :ident (:node expr))
+                 (contains? (:deferred-lambdas ctx) (:name expr))))
+      ;; Q9 Gap B — multi-param lambda held by an alias defers
+      ;; materialization. The lambda has no standalone type until a
+      ;; consumer (sort_by/filter/map/for_each/fold) frames the block
+      ;; signature. Register in ctx so the consumer call-site can
+      ;; resolve the ident back to the lambda node. A re-alias
+      ;; (`alias b :- a` where `a` is already deferred) extends the
+      ;; chain without materializing. Emit no decl.
+      (let [stored (if (= :lambda (:node expr))
+                     {:lambda expr}
+                     (get-in ctx [:deferred-lambdas (:name expr)]))
+            ctx' (-> ctx
+                     (assoc-in [:deferred-lambdas nm] stored)
+                     (update :alias-names (fnil conj #{}) nm))]
+        [nil ctx'])
+      (let [rhs-lo  (lower-expr expr ctx)
+            rhs-tk  (infer-type expr ctx)
+            ct      (type-kw->c-type rhs-tk expr)
+            decl    {:node :var-decl :name nm :c-type ct :rhs rhs-lo}
+            ctx'    (-> ctx
+                        (update :locals assoc nm rhs-tk)
+                        (update :alias-names (fnil conj #{}) nm))]
+        [decl ctx']))))
 
 (defn- lower-body-stmts
   "Lower a sequence of statements, threading ctx so an F18 L1
@@ -8028,7 +8070,7 @@
                  [(conj acc decl) c'])
                :alias-stmt
                (let [[decl c'] (lower-alias-stmt node c)]
-                 [(conj acc decl) c'])
+                 [(cond-> acc decl (conj decl)) c'])
                [(conj acc (lower-stmt node c)) c]))
            [[] ctx]
            stmts)))
@@ -8064,7 +8106,7 @@
         [alias-decls c-alias]
         (reduce (fn [[decls ctx-acc] node]
                   (let [[decl ctx'] (lower-alias-stmt node ctx-acc)]
-                    [(conj decls decl) ctx']))
+                    [(cond-> decls decl (conj decl)) ctx']))
                 [[] c]
                 alias-stmts)
         c-alias
@@ -8418,7 +8460,7 @@
         [alias-decls ctx-hoisted]
         (reduce (fn [[decls ctx-acc] node]
                   (let [[decl ctx'] (lower-alias-stmt node ctx-acc)]
-                    [(conj decls decl) ctx']))
+                    [(cond-> decls decl (conj decl)) ctx']))
                 [[] ctx]
                 (mapcat head-of then-clauses))
         stripped-clauses
@@ -8614,7 +8656,7 @@
         [alias-decls ctx']
         (reduce (fn [[decls ctx-acc] node]
                   (let [[decl ctx-next] (lower-alias-stmt node ctx-acc)]
-                    [(conj decls decl) ctx-next]))
+                    [(cond-> decls decl (conj decl)) ctx-next]))
                 [[] ctx']
                 (mapcat :head alias-heads))
         then-clauses (mapv (fn [{:keys [tc tail]}]
