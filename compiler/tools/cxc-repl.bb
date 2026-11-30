@@ -24,6 +24,8 @@
 ;; Client-side ops (resolved locally, no socket traffic):
 ;;   doc <Class>              ; show class layout from the shape sidecar
 ;;   doc <Class>.<selector>   ; show one arm's guard / arity / source line
+;;   eval <atom-id> <expr>    ; evaluate arithmetic / comparison expr against
+;;                            ; the atom's field env (reads over server `read`)
 ;;   help                     ; this message
 ;;
 ;; Usage:
@@ -217,9 +219,211 @@
      "client ops:"
      "  doc <Class>                       ; class layout from shape sidecar"
      "  doc <Class>.<selector>            ; one arm's guard + source line"
+     "  eval <atom-id> <expr>             ; expr over atom's field env"
      "  *e <atom-id>                      ; alias for last_error"
      "  help                              ; this message"
      "  quit                              ; exit"]))
+
+;; -------------------------------------------------------------------
+;; REPL #1 (2026-11-30) — expression evaluator over an atom's fields.
+;; Client-side mini-Pratt parser + tree-walking interp. Field refs are
+;; resolved against the server `read` op, cached per eval call so a
+;; repeated `n` reads the atom's current n once. No side-effecting
+;; exprs (send/restart stay as explicit ops). Keeps the binary unchanged.
+;; -------------------------------------------------------------------
+
+(defn- lex-expr
+  "Tokenize an expression string into a vec of `[kind value]`.
+   kinds: :num :str :ident :op :lparen :rparen :end. Operators are
+   returned as a single token even for 2-char glyphs."
+  [^String s]
+  (let [two-char #{"<=" ">=" "==" "!=" "&&" "||"}
+        one-char #{\+ \- \* \/ \% \< \> \! \( \)}]
+    (loop [i 0 out []]
+      (cond
+        (>= i (count s))
+        (conj out [:end nil])
+
+        (Character/isWhitespace ^char (.charAt s i))
+        (recur (inc i) out)
+
+        (and (< (+ i 1) (count s))
+             (two-char (subs s i (+ i 2))))
+        (recur (+ i 2) (conj out [:op (subs s i (+ i 2))]))
+
+        (= \( (.charAt s i)) (recur (inc i) (conj out [:lparen "("]))
+        (= \) (.charAt s i)) (recur (inc i) (conj out [:rparen ")"]))
+        (one-char (.charAt s i))
+        (recur (inc i) (conj out [:op (str (.charAt s i))]))
+
+        (Character/isDigit ^char (.charAt s i))
+        (let [j (loop [j i]
+                  (if (and (< j (count s))
+                           (Character/isDigit ^char (.charAt s j)))
+                    (recur (inc j))
+                    j))]
+          (recur j (conj out [:num (parse-long (subs s i j))])))
+
+        (= \" (.charAt s i))
+        (let [j (loop [j (inc i)]
+                  (cond
+                    (>= j (count s))
+                    (throw (ex-info "unterminated string" {:pos i}))
+                    (= \" (.charAt s j)) j
+                    :else (recur (inc j))))]
+          (recur (inc j) (conj out [:str (subs s (inc i) j)])))
+
+        (or (Character/isLetter ^char (.charAt s i))
+            (= \_ (.charAt s i)))
+        (let [j (loop [j i]
+                  (if (and (< j (count s))
+                           (or (Character/isLetterOrDigit ^char (.charAt s j))
+                               (= \_ (.charAt s j))))
+                    (recur (inc j))
+                    j))
+              w (subs s i j)]
+          (cond
+            (= w "true")  (recur j (conj out [:num 1]))
+            (= w "false") (recur j (conj out [:num 0]))
+            :else         (recur j (conj out [:ident w]))))
+
+        :else
+        (throw (ex-info (str "unexpected char at pos " i ": " (.charAt s i))
+                        {:pos i}))))))
+
+(def ^:private precedence
+  {"||" 1, "&&" 2,
+   "==" 3, "!=" 3, "<" 4, ">" 4, "<=" 4, ">=" 4,
+   "+"  5, "-"  5,
+   "*"  6, "/"  6, "%" 6})
+
+(defn- parse-expr
+  "Pratt parser → AST. AST nodes:
+     [:lit v]
+     [:str s]
+     [:ref name]
+     [:bin op lhs rhs]
+     [:neg x]
+     [:not x]"
+  [tokens]
+  (let [pos (atom 0)
+        peek* (fn [] (nth tokens @pos))
+        advance (fn [] (let [t (nth tokens @pos)] (swap! pos inc) t))
+        expect (fn [kind]
+                 (let [[k v] (peek*)]
+                   (if (= k kind)
+                     (advance)
+                     (throw (ex-info (str "expected " kind ", got " k " " v)
+                                     {:pos @pos})))))]
+    (letfn [(parse-primary []
+              (let [[k v] (peek*)]
+                (cond
+                  (= k :num)    (do (advance) [:lit v])
+                  (= k :str)    (do (advance) [:str v])
+                  (= k :ident)  (do (advance) [:ref v])
+                  (= k :lparen) (do (advance)
+                                    (let [e (parse-or)]
+                                      (expect :rparen)
+                                      e))
+                  (and (= k :op) (= v "-"))
+                  (do (advance) [:neg (parse-unary)])
+
+                  (and (= k :op) (= v "!"))
+                  (do (advance) [:not (parse-unary)])
+
+                  :else
+                  (throw (ex-info (str "unexpected token: " k " " v)
+                                  {:pos @pos})))))
+            (parse-unary [] (parse-primary))
+            (parse-bin [min-prec]
+              (loop [lhs (parse-unary)]
+                (let [[k v] (peek*)
+                      p    (when (= k :op) (precedence v))]
+                  (if (or (nil? p) (< p min-prec))
+                    lhs
+                    (do (advance)
+                        (let [rhs (parse-bin (inc p))]
+                          (recur [:bin v lhs rhs])))))))
+            (parse-or [] (parse-bin 1))]
+      (let [ast (parse-or)]
+        (when (not= :end (first (peek*)))
+          (throw (ex-info (str "trailing tokens after expression: "
+                               (vec (drop @pos tokens)))
+                          {:pos @pos})))
+        ast))))
+
+(defn- read-field
+  "Call the server `read` op to get an atom's field value. Returns the
+   raw response string; attempts a long/double parse for numeric ops."
+  [sock-path atom-id field]
+  (let [raw (send-op sock-path "read" [atom-id field])]
+    (cond
+      (and (not (str/blank? raw))
+           (re-matches #"-?\d+" raw))
+      (parse-long raw)
+
+      (re-matches #"-?\d+(?:\.\d+)?" raw)
+      (parse-double raw)
+
+      :else raw)))
+
+(defn- as-truthy [x]
+  (cond
+    (number? x)  (not (zero? x))
+    (boolean? x) x
+    (string? x)  (not (str/blank? x))
+    :else        (some? x)))
+
+(defn- as-num [x op]
+  (cond
+    (number? x)  x
+    (boolean? x) (if x 1 0)
+    :else (throw (ex-info (str "non-numeric operand for " op ": " x) {}))))
+
+(defn- eval-ast [ast sock-path atom-id cache]
+  (case (first ast)
+    :lit (second ast)
+    :str (second ast)
+    :ref (let [field (second ast)]
+           (if-let [c (get @cache field)] c
+             (let [v (read-field sock-path atom-id field)]
+               (swap! cache assoc field v)
+               v)))
+    :neg (- (as-num (eval-ast (second ast) sock-path atom-id cache) "-"))
+    :not (if (as-truthy (eval-ast (second ast) sock-path atom-id cache)) 0 1)
+    :bin (let [[_ op lhs rhs] ast
+               a (eval-ast lhs sock-path atom-id cache)
+               b-lazy (delay (eval-ast rhs sock-path atom-id cache))]
+           (case op
+             "&&" (if (as-truthy a) (if (as-truthy @b-lazy) 1 0) 0)
+             "||" (if (as-truthy a) 1 (if (as-truthy @b-lazy) 1 0))
+             "==" (if (= a @b-lazy) 1 0)
+             "!=" (if (not= a @b-lazy) 1 0)
+             "<"  (if (< (as-num a op) (as-num @b-lazy op)) 1 0)
+             ">"  (if (> (as-num a op) (as-num @b-lazy op)) 1 0)
+             "<=" (if (<= (as-num a op) (as-num @b-lazy op)) 1 0)
+             ">=" (if (>= (as-num a op) (as-num @b-lazy op)) 1 0)
+             "+"  (if (or (string? a) (string? @b-lazy))
+                    (str a @b-lazy)
+                    (+ (as-num a op) (as-num @b-lazy op)))
+             "-"  (- (as-num a op) (as-num @b-lazy op))
+             "*"  (* (as-num a op) (as-num @b-lazy op))
+             "/"  (let [b (as-num @b-lazy op)]
+                    (if (zero? b)
+                      (throw (ex-info "divide by zero" {}))
+                      (if (and (integer? a) (integer? b)) (quot a b) (/ a b))))
+             "%"  (mod (as-num a op) (as-num @b-lazy op))))))
+
+(defn- eval-expr [sock-path atom-id expr-str]
+  (try
+    (let [toks (lex-expr expr-str)
+          ast  (parse-expr toks)
+          r    (eval-ast ast sock-path atom-id (atom {}))]
+      (cond
+        (string? r) r
+        :else       (str r)))
+    (catch Exception e
+      (str "error: " (.getMessage e)))))
 
 (defn- handle-client-op [op args sock-path]
   (case op
@@ -228,10 +432,14 @@
     "doc"                 (if-let [target (first args)]
                             (doc-lookup (find-shape sock-path) target)
                             "usage: doc <Class> OR doc <Class>.<selector>")
+    "eval"                (if (< (count args) 2)
+                            "usage: eval <atom-id> <expr>"
+                            (eval-expr sock-path (first args)
+                                       (str/join " " (rest args))))
     nil))
 
 (defn- client-side? [op]
-  (contains? #{"help" "?" "quit" "exit" "q" "doc"} op))
+  (contains? #{"help" "?" "quit" "exit" "q" "doc" "eval"} op))
 
 (defn- normalize-op
   "Rewrite a few client-facing aliases to canonical server op names."
