@@ -1133,6 +1133,30 @@
              ;; by named arg at construction. Mirrors the raw-ctor-eligible?
              ;; relaxation on the ctor-header path.
              f41-promotable? (fn [_] (not= "main" name))
+             ;; hickey-cycle-314 D2 (2026-11-30) — fields staged by `=>`
+             ;; in the initial-phase on-enter body are given their
+             ;; initial value by that staging; they do NOT need to
+             ;; become required ctor params. This lifts the `def main:`
+             ;; carve-out — every atom now uses the same shape:
+             ;;
+             ;;   def Counter:
+             ;;       n: Int
+             ;;       -> init
+             ;;           n => 0
+             ;;
+             ;; Without this exemption, non-main `Counter` would demand
+             ;; `Counter(n: 0)` at every construction site.
+             init-phase-name (initial-phase-for transitions)
+             init-staged-fields
+             (set
+              (for [t     transitions
+                    :when (and (= :implicit (get-in t [:source :kind]))
+                               (nil? (:receive t))
+                               (= init-phase-name (:target t)))
+                    c     (:body t)
+                    :when (= :then-clause (:node c))
+                    u     (:updates c)]
+                (:field u)))
              ;; 2026-10-02 — a container field with NO default stays as a
              ;; plain field (initialized to empty via default-init-stmt-for).
              ;; Promoting it would make it a REQUIRED ctor param, which
@@ -1142,7 +1166,9 @@
              ;; issue), keeping the `deck: List of Card = []` + override win.
              f41-eligible? (fn [f] (and (f41-promotable? f)
                                         (nil? (:default f))
-                                        (not (container-field? f))))
+                                        (not (container-field? f))
+                                        (not (contains? init-staged-fields
+                                                        (:name f)))))
              ;; F39 L5b-i fence hoisted to F41 time. Pre-F41 the check
              ;; ran inside default-init-stmt-for, but F41 promotion
              ;; moves the field default to the ctor-param default and
