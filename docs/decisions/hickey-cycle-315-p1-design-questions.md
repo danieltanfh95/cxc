@@ -166,11 +166,15 @@ Q1 and Q2 — lambda form `atoms.events_of(a => a.died)`. One method
 on `List of Atom`. The single-atom case uses `atom.died` directly
 and needs no new method.
 
-Q3 — `Reduced of T` wrapper for the observation value plus a
-transducer-based lowering construction underneath. The method
-chain `.filter().map().reduce()` is sugar for a composed transducer
-that walks the stream once. Standalone transducers are first-class
-values for pipeline reuse across sources.
+Q3 — Pure sugar over the existing hand-rolled accumulator pattern.
+The method chain `.filter().map().reduce()` fuses at lowering into
+one per-event arm walking the stream once. The surface exposes
+`results.value` and `results.ready` on the reducing observation.
+The compiler emits hidden `_results_accum`, `_results_pending`,
+`_results_ready` fields on the enclosing atom and maintains them
+through the per-event arm. No new type, no new runtime primitive,
+no first-class transducer value. Pipeline reuse via ordinary
+method factoring on the reducer / predicate / mapper functions.
 
 Q4 — Dissolved. `.first()` replaces `.race()` with FRP semantics.
 Losers keep running to natural completion, their events are
