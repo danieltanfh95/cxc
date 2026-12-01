@@ -1,0 +1,18 @@
+def main:
+    use console: Console
+    xs : List of Int!
+
+    -> init
+        xs => [2, 4, 6, 8]
+    init -> running
+        self :> tick
+
+    running <: tick -> end
+        console.write((||: xs.all(x => x > 0)   : "all-pos"
+                       |?: "not-all-pos"))
+        console.write((||: xs.any(x => x > 5)   : "any-gt5"
+                       |?: "none-gt5"))
+        console.write((||: xs.all(x => x > 5)   : "all-gt5"
+                       |?: "not-all-gt5"))
+        console.write((||: xs.any(x => x > 100) : "any-huge"
+                       |?: "none-huge"))

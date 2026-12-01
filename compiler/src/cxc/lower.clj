@@ -1985,6 +1985,17 @@
             elem-tk   (cxc-type->type-kw elem-name ctx call-node)]
         [:optional elem-tk])
 
+      ;; hickey-cycle-315 — `.all(p)` / `.any(p)` on List/Seq return Bool.
+      ;; Actual rewrite fires in lower-method-call; infer-type registers
+      ;; the return-kw so downstream type-checks resolve pre-rewrite.
+      (and (map? target-ty) (:atom target-ty)
+           (contains? #{:list-container :seq-container}
+                      (:kind (env/env-lookup ctx :atom-env (:atom target-ty))))
+           (contains? #{"any" "all"} method-name)
+           (= 1 (count (:args call-node)))
+           (= :lambda (get-in (:args call-node) [0 :value :node])))
+      :bool
+
       ;; hickey-cycle-312 Phase 2 — zero-arg `.first` on `Seq of T`
       ;; returns the first element (nil envelope on empty). Rewritten
       ;; in lower-method-call to `.to_list().at(0)`; List has no zero-
@@ -3575,7 +3586,47 @@
                                       :args []}
                              :field "at"}
                     :args [{:kind :positional
-                            :value {:node :lit-int :value 0}}]}))))]
+                            :value {:node :lit-int :value 0}}]}))
+
+               ;; hickey-cycle-315 — `.any(p)` / `.all(p)` as predicate
+               ;; completion/existence checks. Sugar over .filter + .count.
+               ;;   xs.any(p) → xs.filter(p).count > 0
+               ;;   xs.all(p) → xs.filter(p).count == xs.count
+               ;; Seq receivers delegate through `.to_list()` same as
+               ;; .first(p).
+               (and (= 1 (count args))
+                    (= :lambda (get-in args [0 :value :node]))
+                    (contains? #{"any" "all"} method-name))
+               (let [tty  (unwrap-tk (infer-type (:target dot) ctx))
+                     kind (and (map? tty) (:atom tty)
+                               (:kind (env/env-lookup ctx :atom-env (:atom tty))))]
+                 (cond
+                   (= kind :list-container)
+                   (let [lam      (get-in args [0 :value])
+                         filtered {:node :call
+                                   :callee {:node :dot
+                                            :target (:target dot)
+                                            :field "filter"}
+                                   :args [{:kind :positional :value lam}]}
+                         filt-ct  {:node :dot :target filtered :field "count"}]
+                     (if (= method-name "any")
+                       {:node :binop :op ">"
+                        :left filt-ct
+                        :right {:node :lit-int :value 0}}
+                       {:node :binop :op "=="
+                        :left filt-ct
+                        :right {:node :dot :target (:target dot) :field "count"}}))
+
+                   (= kind :seq-container)
+                   {:node :call
+                    :callee {:node :dot
+                             :target {:node :call
+                                      :callee {:node :dot
+                                               :target (:target dot)
+                                               :field "to_list"}
+                                      :args []}
+                             :field method-name}
+                    :args args}))))]
     (lower-expr sugar ctx)
   (let [dot           (:callee call-node)
         target-ty-raw (infer-type (:target dot) ctx)
