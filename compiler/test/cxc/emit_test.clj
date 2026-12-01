@@ -717,6 +717,39 @@
       (is (str/includes? without-repl "static _Atomic(double) _cxc_chaos_drop_rate = 0.0;")
           "no-repl build defines chaos-rate locally so cxc_send_async still links"))))
 
+(deftest effect-confinement-tls-and-check-wiring
+  (testing "the default build defines the _cxc_originating_atom TLS,
+            the _cxc_restore_orig cleanup, and the _cxc_effect_check
+            helper. Every ObjC method body opens with the save +
+            conditional-set prologue so the TLS unwinds on scope exit
+            (including @throw)."
+    (let [cls  {:node :class :name "Counter"
+                :selector-type :atom
+                :fields []
+                :methods [{:node :method :selector "init" :body []}
+                          {:node :method :selector "transitionToEnd" :body []}]}
+          prog {:node     :objc-program
+                :includes []
+                :structs  []
+                :classes  [cls]
+                :needs-runtime? true
+                :main     {:body []}}
+          out  (emit/emit prog)]
+      (is (str/includes? out "_Thread_local void *_cxc_originating_atom = NULL;")
+          "runtime helpers declare the thread-local originating-atom pointer")
+      (is (str/includes? out "static inline void _cxc_restore_orig(void **saved)")
+          "cleanup helper restores on scope exit")
+      (is (str/includes? out "static inline void _cxc_effect_check(const char *sym)")
+          "effect-check helper warns + traces on capability calls")
+      (is (str/includes? out "CXC_TRACE(\"cap_call\"")
+          "effect check emits a cap_call trace event")
+      (is (str/includes? out "getenv(\"CXC_EFFECT_STRICT\")")
+          "effect check honours the strict-mode gate")
+      (is (str/includes? out "__cxc_orig_prev __attribute__((cleanup(_cxc_restore_orig)))")
+          "method bodies open with the cleanup-attribute save")
+      (is (str/includes? out "if (_cxc_originating_atom == NULL) _cxc_originating_atom = (__bridge void *)self;")
+          "method bodies conditionally write self as the originating atom"))))
+
 (deftest pause-on-raise-trace-control-wiring
   (testing "default build defines the pause-on-raise substrate: the
             global flag, the paused-atom set, the F48 pause helper,

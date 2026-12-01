@@ -6208,11 +6208,18 @@
                                   (nth arg-tys i nil)))
                               (range (count (:args node)))
                               (:args node))]
-          {:node      :ffi-call
-           :name      sym
-           :args      arg-exprs
-           :emit-c-fn (fn [rendered]
-                        (str sym "(" (clojure.string/join ", " rendered) ")"))})
+          ;; Effect confinement B+C (2026-12-01) — tag plugin-get-sourced
+          ;; ffi-calls as capability invocations so the emit layer can
+          ;; wrap them with a scope check + trace event tagged with the
+          ;; originating atom. Other `:ffi-call` producers (stdlib
+          ;; helpers like cxc_string_length) do not carry this flag and
+          ;; stay unchecked. See docs/design/trace-as-runtime-artifact.md.
+          {:node       :ffi-call
+           :name       sym
+           :args       arg-exprs
+           :capability? true
+           :emit-c-fn  (fn [rendered]
+                         (str sym "(" (clojure.string/join ", " rendered) ")"))})
 
         :ident
         (let [callee-name (:name callee)]

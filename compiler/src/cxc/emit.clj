@@ -951,7 +951,18 @@
     ;; and returning the raw C expression. Keeps emit registry-free
     ;; while letting one place (lower's ffi-builtins map) own the
     ;; native surface.
-    ((:emit-c-fn node) (mapv emit-expr (:args node)))
+    ;;
+    ;; Effect confinement B+C (2026-12-01) — `:capability? true` on
+    ;; this ffi-call (set by lower's `:foreign-ref` path for
+    ;; plugin.get-sourced calls) wraps the raw expression in a
+    ;; comma-operator with `_cxc_effect_check`, which warns on a
+    ;; nil originating-atom and emits a `cap_call` trace event.
+    ;; Comma-op preserves the raw call's return type for both void
+    ;; and value-returning calls.
+    (let [raw ((:emit-c-fn node) (mapv emit-expr (:args node)))]
+      (if (:capability? node)
+        (str "(_cxc_effect_check(\"" (:name node) "\"), " raw ")")
+        raw))
     :objc-msg        (objc-send-str (emit-expr (:recv node))
                                      (:selector node) (:args node) emit-expr)
     ;; D1(ii) 2026-09-09 — `raise T(...)` in expression position
@@ -2122,7 +2133,18 @@
     (str/join "\n" parts)))
 
 (defn- emit-method-impl [m]
+  ;; Effect confinement B+C (2026-12-01) — on every ObjC method entry
+  ;; save the current _cxc_originating_atom, write `self` into it if
+  ;; currently NULL. __attribute__((cleanup)) restores on scope exit
+  ;; including @throw propagation, so the pointer unwinds with the
+  ;; stack. Nested calls preserve the outermost (arm-level) atom, so
+  ;; capability calls downstream tag themselves with the atom that
+  ;; initiated the chain rather than any plugin wrapper atom in the
+  ;; middle. See runtime-helpers block for `_cxc_restore_orig`.
   (str (method-signature m) " {\n"
+       "    void *__cxc_orig_prev __attribute__((cleanup(_cxc_restore_orig))) = _cxc_originating_atom;\n"
+       "    if (_cxc_originating_atom == NULL) _cxc_originating_atom = (__bridge void *)self;\n"
+       "    (void)__cxc_orig_prev;\n"
        (emit-method-body m)
        "\n}"))
 
@@ -2623,6 +2645,33 @@
        "#define CXC_TRACE(kind, sender, target, msg) ((void)(sender), (void)(target), (void)(msg))\n"
        "#define CXC_TRACE_EX(kind, sender, target, msg, extra) ((void)(sender), (void)(target), (void)(msg))\n"
        "#endif\n\n"
+       ;; Effect confinement B+C (2026-12-01) — thread-local pointer
+       ;; to the outermost arm-level atom currently executing on this
+       ;; thread. Set on method entry when currently nil; restored on
+       ;; scope exit via __attribute__((cleanup)). Capability calls
+       ;; (plugin.get-sourced :ffi-calls) check this pointer and warn
+       ;; (or raise under CXC_EFFECT_STRICT=1) when it is NULL —
+       ;; meaning a side-effect has escaped any atom's horizon.
+       ;; Trace tagging reads the same pointer so every cap_call event
+       ;; carries the originating atom-id. Raw `void *` (not `id`) so
+       ;; ARC stays out of the thread-local assignment path.
+       ;; See docs/design/trace-as-runtime-artifact.md.
+       "_Thread_local void *_cxc_originating_atom = NULL;\n"
+       "static inline void _cxc_restore_orig(void **saved) {\n"
+       "    _cxc_originating_atom = *saved;\n"
+       "}\n"
+       "static inline void _cxc_effect_check(const char *sym) {\n"
+       "    if (_cxc_originating_atom == NULL) {\n"
+       "        fprintf(stderr,\n"
+       "                \"[cxc effect leak] capability '%s' called outside any atom arm body\\n\",\n"
+       "                sym ? sym : \"<unknown>\");\n"
+       "        if (getenv(\"CXC_EFFECT_STRICT\")) {\n"
+       "            [NSException raise:@\"EffectOutsideAtomError\"\n"
+       "                        format:@\"capability %s called outside atom\", sym ? sym : \"<unknown>\"];\n"
+       "        }\n"
+       "    }\n"
+       "    CXC_TRACE(\"cap_call\", (__bridge id)_cxc_originating_atom, nil, sym);\n"
+       "}\n\n"
        ;; 2026-09-16 — SeededPrng runtime state table. Park-Miller
        ;; minimal-standard LCG (a=16807, m=2^31-1). State lives here
        ;; as int64_t so multiplication stays inside int64 range
