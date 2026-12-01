@@ -985,6 +985,10 @@
   (testing "list-all-any.cxc — hickey-cycle-315: `.all(p)` and `.any(p)` on List return Bool. `.all(p)` desugars to filter(p).count == count; `.any(p)` to filter(p).count > 0. Verified against [2,4,6,8] with four predicates covering all four truth combinations."
     (expect-output "list-all-any" "all-pos\nany-gt5\nnot-all-gt5\nnone-huge\n")))
 
+(deftest end-to-end-cycle-315-atom-phase-obs
+  (testing "atom-phase-obs.cxc — hickey-cycle-315: `.phase()` on a non-container atom returns the current phase name as a String, backed by the existing `@property phase` already declared on every atom class. No method-index entry; lower-method-call sugar emits `:objc-msg` with selector `phase` directly. Worker transitions init→end; after dispatch settles, `w.phase()` reads `end` and the completion-guard idiom `w.phase() == \"end\"` matches."
+    (expect-output "atom-phase-obs" "end\nended\n")))
+
 (deftest end-to-end-atom-on-enter-self-field
   (testing "atom-on-enter-self-field.cxc — then: hp => max_hp reads sibling data field (unqualified → self ivar)"
     (expect-output "atom-on-enter-self-field" "30\n")))

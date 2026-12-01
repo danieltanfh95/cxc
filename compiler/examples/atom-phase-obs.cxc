@@ -1,0 +1,16 @@
+def Worker:
+    init -> end
+
+def main:
+    use console: Console
+    w: Worker!
+
+    -> init
+        w => Worker()
+    init -> running
+        self :> tick
+
+    running <: tick -> end
+        console.write(w.phase())
+        console.write((||: w.phase() == "end": "ended"
+                       |?: "running"))

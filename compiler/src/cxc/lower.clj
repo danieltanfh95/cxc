@@ -1996,6 +1996,20 @@
            (= :lambda (get-in (:args call-node) [0 :value :node])))
       :bool
 
+      ;; hickey-cycle-315 — `.phase()` on any non-container atom returns the
+      ;; current phase name as a String. Backed by the @property phase
+      ;; (NSString) already declared on every emitted atom class. Users
+      ;; compare `w.phase() == "end"` for termination checks and for the
+      ;; `workers.all(w => w.phase() == "end")` completion-guard idiom.
+      (and (map? target-ty) (:atom target-ty)
+           (let [kind (:kind (env/env-lookup ctx :atom-env (:atom target-ty)))]
+             (not (contains? #{:list-container :map-container :set-container
+                               :seq-container}
+                             kind)))
+           (= "phase" method-name)
+           (zero? (count (:args call-node))))
+      :string
+
       ;; hickey-cycle-312 Phase 2 — zero-arg `.first` on `Seq of T`
       ;; returns the first element (nil envelope on empty). Rewritten
       ;; in lower-method-call to `.to_list().at(0)`; List has no zero-
@@ -3588,6 +3602,26 @@
                     :args [{:kind :positional
                             :value {:node :lit-int :value 0}}]}))
 
+               ;; hickey-cycle-315 — `.phase()` on a non-container atom reads
+               ;; the ObjC @property phase (NSString) already declared on
+               ;; every emitted atom class. No method-index entry needed;
+               ;; the sugar rewrites to a direct property read via the
+               ;; selector `phase`. Return type is :string; infer-type
+               ;; registers it pre-rewrite so downstream resolves.
+               (and (zero? (count args))
+                    (= "phase" method-name))
+               (let [tty  (unwrap-tk (infer-type (:target dot) ctx))
+                     kind (and (map? tty) (:atom tty)
+                               (:kind (env/env-lookup ctx :atom-env (:atom tty))))]
+                 (when (and tty (:atom tty)
+                            (not (contains? #{:list-container :map-container
+                                              :set-container :seq-container}
+                                            kind)))
+                   {:node     :objc-msg
+                    :recv     (lower-expr (:target dot) ctx)
+                    :selector (objc-method-selector "phase" [])
+                    :args     []}))
+
                ;; hickey-cycle-315 — `.any(p)` / `.all(p)` as predicate
                ;; completion/existence checks. Sugar over .filter + .count.
                ;;   xs.any(p) → xs.filter(p).count > 0
@@ -3627,7 +3661,12 @@
                                       :args []}
                              :field method-name}
                     :args args}))))]
-    (lower-expr sugar ctx)
+    ;; hickey-cycle-315 — sugars that return a terminal lowered form
+    ;; (e.g. :objc-msg for `.phase()`) pass through; source-level sugars
+    ;; (:call / :dot / :binop) re-enter `lower-expr`.
+    (if (contains? #{:objc-msg :c-optional-obs-call :field} (:node sugar))
+      sugar
+      (lower-expr sugar ctx))
   (let [dot           (:callee call-node)
         target-ty-raw (infer-type (:target dot) ctx)
         ;; 2026-09-04 Path 1 slice 1 — envelope transparency at method
