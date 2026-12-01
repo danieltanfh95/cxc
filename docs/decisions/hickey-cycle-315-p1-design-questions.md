@@ -28,104 +28,69 @@ runtime primitive.
 
 ## Question 1 — the argument form of `.events_of`
 
-`atom.events_of(???)` is a method call. The argument has to be
-either a phase name (`.died`, `.running`) or a message name (`fire`,
-`finished`). cxc source does not have a syntactic form for
-"name of a phase / message as a value".
-
-Three candidate shapes, each with a cost.
-
-### 1a. Leading-dot symbol literal
+RESOLVED 2026-12-01 to the lambda form. The convention cxc already
+uses for per-element method calls (`xs.map(x => x * 2)`,
+`xs.filter(x => x > 0)`, `xs.for_each(e => console.write(e))`)
+extends to stream fan-in without any new grammar.
 
 ```
-atom.events_of(.died)
-atoms.events_of(.died)
+atoms.events_of(a => a.died)
+workers.events_of(w => w.finished)
 ```
 
-Mirrors Swift's enum-case shorthand, and cxc already has `.name` in
-enum cases (`.red`, `.green`). Parser extension required: the dot
-prefix in argument position expands to a `:phase-ref` or
-`:msg-ref` symbol literal that the compiler resolves against the
-source atom's stream index.
+The lambda body is a stream-returning expression. `a.died` is
+already a stream reference today, the `<: source.died` receive head
+reads the same `.died` stream. The lambda carries that reference
+per element.
 
-Cost. Parser grammar touches a new form. Risk of collision with
-dot-access on an implicit self is low since argument position isn't
-an expression receiver.
+### Why the other candidates were rejected
 
-### 1b. String literal
+Leading-dot symbol `atoms.events_of(.died)` reads cleanest but
+needs a new argument-position grammar branch. Not worth the parser
+cost when the lambda form works.
+
+String literal `atoms.events_of("died")` loses refactor safety
+(rename of a stream breaks the string silently) and reads as the
+Clojure-style anti-pattern (keywords exist exactly to avoid
+strings-as-identifiers).
+
+Method reference `atoms.events_of(atoms.died)` repeats the
+receiver and doesn't generalise cleanly to per-element transform.
+
+### Side benefit the lambda form unlocks
+
+The lambda body is any stream-returning expression, not just a
+named stream reference. So filter, map, and compose land inside
+the lambda for free.
 
 ```
-atom.events_of("died")
+# Transform at the per-element layer
+workers.events_of(w => w.events.filter(e => e.ok))
+
+# Different streams per worker shape
+workers.events_of(w => w.primary_stream)
 ```
 
-No grammar change. Compiler resolves the string at lower time
-against the stream index. Loses compile-time refactor safety (rename
-of a stream breaks the string silently).
+Strictly more expressive than the symbol-literal options.
 
-Cost. Readability regression. Strings-as-identifiers is the
-Clojure-style anti-pattern (keywords exist exactly to avoid this).
+## Question 2 — placement of `.events_of`
 
-### 1c. Method reference
+RESOLVED 2026-12-01, collapsed by the Question 1 resolution.
 
-```
-atom.events_of(atom.died)
-```
+The lambda form means the single-atom case doesn't need
+`.events_of` at all. `atom.died` is already the stream reference.
+`atom.events_of(_ => _.died)` would wrap one atom in a trivial
+lambda for no gain.
 
-The argument is the field-access shape cxc already uses for
-subscription heads. The expression doesn't evaluate as a value,
-it's passed as an unresolved reference. Needs a parse-time mark
-that this argument is in method-reference position, not
-value-expression position.
+`.events_of` lives only on `List of Atom`, in the list-container
+synth. Its role is merging the per-element streams returned by
+the lambda. No auto-synthesis on every atom. One method on one
+receiver type.
 
-Cost. Awkward when the receiver is `atoms` (a list). Users would
-write `atoms.events_of(atoms.died)`, which repeats the receiver.
-Doesn't generalise to literal phase names.
-
-### Recommendation
-
-1a reads cleanest and matches Swift/Clojure precedent for
-"symbolic value in a context". Parser cost is one grammar branch.
-Move the decision to design review before implementation starts.
-
-## Question 2 — `events_of` on `List of Atom`
-
-Semantics for the list receiver are clear in prose. `atoms.events_of(.died)`
-emits one event per atom's `.died` phase entry. The merged stream
-terminates when every atom in the list has terminated.
-
-Two implementation shapes.
-
-### 2a. Auto-synthesize `.events_of` on every atom
-
-During build-atom-env, add an `.events_of(name)` method entry to
-every atom's method-index. Return type is `Stream of T` where T is
-the phase's payload type. Lower to a one-shot subscription
-registration.
-
-For `List of Atom`, the list-container synth adds a matching
-`.events_of(name)` method that fans out the subscription across
-every list member and merges events.
-
-Cost. Build-atom-env grows one synthetic method per atom. The
-per-phase payload type resolution needs the stream-index available
-at synthesis time, which it already is.
-
-### 2b. Compiler-magic dispatch
-
-`.events_of` is recognized at lower time as a special method name,
-dispatched directly without going through the method-index. Lower
-owns the subscription hookup.
-
-Cost. Breaks the "all methods are first-class in the method-index"
-invariant. Harder to document because `.events_of` isn't visible
-in any class's surface.
-
-### Recommendation
-
-2a (auto-synthesis). Fits the existing method-index discipline.
-`.events_of` becomes a discoverable method on every atom, visible
-in the REPL doc op, and the lowering reuses existing method-call
-machinery.
+Semantics stay unambiguous. `atoms.events_of(a => a.died)` emits
+one event per atom's `.died` phase entry, merged in timestamp
+order (see Open Issue on event ordering below). The merged stream
+terminates when every element's stream terminates.
 
 ## Question 3 — `.reduce` on `Stream of T` placement
 
@@ -195,14 +160,15 @@ Reading `results.value` in the `done` phase returns the final list.
 
 ## Status
 
-All three questions are design, not implementation blockers in
-principle. Implementation can proceed once each has a decision.
-Sketch recommendations above are my current read; defer to the
-user before coding to grammar-level choices.
+Q1 and Q2 resolved 2026-12-01 to the lambda form, which collapses
+both questions into the same answer. Q3 open, choice is `Reduced of T`
+wrapper (recommended) vs eager-marked observation vs `accumulated`
+keyword.
 
-## Next clean-landable step
+Implementation can proceed once Q3 lands. The lambda form fits the
+method-index discipline (it's an ordinary method on the list-
+container class taking a lambda) and reuses existing lambda
+lowering.
 
-P2 (`-> init` elision) is independent of the questions above and
-can land cleanly while the P1 shape is being decided. Proposing to
-proceed with P2 ahead of P1.2 unless the user's strict 1→4 order
-takes precedence.
+P2 (`-> init` elision) landed 2026-12-01 independently, see commit
+868dc7e.
