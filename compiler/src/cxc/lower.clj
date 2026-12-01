@@ -9514,12 +9514,34 @@
         ;; Dedup stream subscriptions by (source-field, stream-name):
         ;; multiple receive-glyphs on the same source.stream on THIS
         ;; atom register only once (the ObjC method holds all branches).
-        subs (->> descs
-                  (filter #(= :stream (:kind %)))
-                  (map (fn [d] (select-keys d [:source-field :source-class
-                                               :stream-name])))
-                  distinct
-                  vec)
+        ;; hickey-cycle-315 — combinator chains travel with the
+        ;; subscription. Multiple arms on the same (source,stream) must
+        ;; agree on the chain (the subscription has exactly one
+        ;; registered transducer); mismatch is a user error.
+        stream-descs (filter #(= :stream (:kind %)) descs)
+        subs
+        (let [by-key (group-by (fn [d] [(:source-field d) (:stream-name d)])
+                               stream-descs)]
+          (mapv (fn [[[sf sn] group]]
+                  (let [source-class (:source-class (first group))
+                        all-chains (mapv #(get-in % [:txn :receive :msg
+                                                     :combinator-chain])
+                                         group)
+                        distinct-chains (distinct all-chains)]
+                    (when (> (count distinct-chains) 1)
+                      (fail-user!
+                       (str "hickey-cycle-315: receive arms on `"
+                            sf "." sn "` carry conflicting combinator "
+                            "chains — a subscription holds exactly one "
+                            "transducer. Every arm on the same source "
+                            "stream must share the same combinator chain "
+                            "(or all omit combinators).")
+                       (first group)))
+                    {:source-field sf
+                     :source-class source-class
+                     :stream-name  sn
+                     :combinator-chain (first distinct-chains)}))
+                by-key))
         ;; Method-returned stream subscriptions (Layer 5c Step 8) run a
         ;; different registration path: at cxc_runtimeBinding, call the
         ;; method to get a CxcStream, then -cxc_addSubscriber:self. We
@@ -11063,10 +11085,25 @@
           ;; we're subscribed.
           sub-register-stmts
           (mapv (fn [s]
-                  {:node :objc-msg
-                   :recv {:node :name :sym (str "_" (:source-field s))}
-                   :selector (str "cxc_addSubscriberFor_" (:stream-name s) ":")
-                   :args [{:node :name :sym "self"}]})
+                  (let [chain (:combinator-chain s)]
+                    (if (empty? chain)
+                      {:node :objc-msg
+                       :recv {:node :name :sym (str "_" (:source-field s))}
+                       :selector (str "cxc_addSubscriberFor_"
+                                      (:stream-name s) ":")
+                       :args [{:node :name :sym "self"}]}
+                      {:node :raw-xf-stream-subscribe
+                       :field       (:source-field s)
+                       :stream-name (:stream-name s)
+                       :chain
+                       (mapv (fn [entry]
+                               (assoc entry
+                                      :args
+                                      (mapv (fn [a]
+                                              (let [v (or (:value a) a)]
+                                                (lower-expr v ctx-in-init)))
+                                            (:args entry))))
+                             chain)})))
                 stream-subs)
           ;; Layer 5c Step 8: method-returned stream subscription.
           ;; Call the method to get a CxcStream, then -cxc_addSubscriber:.

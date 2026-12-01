@@ -3071,6 +3071,86 @@
             (:replace? n) (assoc :replace? true)))))
     body)))
 
+(def ^:private stream-combinator-names #{"first" "take" "filter" "map"})
+
+(defn- strip-stream-combinator-chain
+  "Pull off trailing combinator calls on a parsed receive-source
+   expression. Returns [base chain] where `base` is the un-combined
+   source expression and `chain` is a vector of {:name :args} entries
+   in OUTSIDE-IN order (so chain[0] is the outermost combinator the
+   user wrote last). Non-combinator chains return [src []].
+
+   Combinators recognised: `.first()`, `.take(n)`, `.filter(p)`,
+   `.map(f)`. `.filter` / `.map` are detected here but rejected at
+   stream-combinator validation (deferred to a follow-on cycle)."
+  [src]
+  (loop [cur src chain []]
+    (if (and (= :call (:node cur))
+             (= :dot  (:node (:callee cur)))
+             (contains? stream-combinator-names
+                        (:field (:callee cur))))
+      (recur (:target (:callee cur))
+             (conj chain {:name (:field (:callee cur))
+                          :args (:args cur)}))
+      [cur chain])))
+
+(defn- expand-stream-combinators
+  "hickey-cycle-315 — arm-head stream combinators. Walks the def-atom
+   body; for every transition whose receive-msg source carries a
+   trailing combinator chain (`src.ev.first()`, `src.ev.take(n)`),
+   strip the chain into `[:receive :msg :combinator-chain]` on the
+   receive node and replace the source with the uncombined dot-access.
+
+   Downstream passes (validate-stream-subscribe, sub-register emit)
+   read `:combinator-chain`; its presence routes subscription through
+   the `cxc_addSubscriberFor_<n>:withXf:` variant with a composed
+   transducer block.
+
+   `.filter(p)` and `.map(f)` are deferred to a follow-on cycle
+   because they require typed-payload transducers; parse rejects them
+   here with a message pointing to the design doc."
+  [def-node]
+  (let [transform-item
+        (fn [item]
+          (if-not (and (= :transition (:node item))
+                       (:receive item)
+                       (:source (:msg (:receive item))))
+            item
+            (let [src (get-in item [:receive :msg :source])
+                  [base chain] (strip-stream-combinator-chain src)]
+              (if (empty? chain)
+                item
+                (do
+                  (doseq [{nm :name} chain]
+                    (when (contains? #{"filter" "map"} nm)
+                      (throw (ex-info
+                              (str "hickey-cycle-315: `." nm
+                                   "(...)` on an arm-head stream is not "
+                                   "yet implemented. `.first()` and "
+                                   "`.take(n)` are the v1.0 combinators; "
+                                   "`.filter` / `.map` require typed-"
+                                   "payload transducers and ship in a "
+                                   "follow-on cycle. See "
+                                   "docs/decisions/hickey-cycle-315-"
+                                   "stream-transducers.md for status.")
+                              {:combinator nm}))))
+                  (when (= :bracket-list (:node base))
+                    (throw (ex-info
+                            (str "hickey-cycle-315: combinator chain on a "
+                                 "bracket-list arm head is rejected at v1.0 "
+                                 "— combinator state would have to be "
+                                 "shared across the expanded per-source "
+                                 "arms, which is a separate cycle. Split "
+                                 "the bracket list into explicit arms "
+                                 "if you need per-source combinators.")
+                            {})))
+                  (-> item
+                      (assoc-in [:receive :msg :source] base)
+                      (assoc-in [:receive :msg :combinator-chain]
+                                (vec (reverse chain)))))))))]
+    (update def-node :body
+            (fn [body] (mapv transform-item body)))))
+
 (defn- expand-bracket-list-arms
   "hickey-cycle-315 — bracket-list arm head desugar.
 
@@ -4064,6 +4144,7 @@
                 (seq ctor)
                 queue-cfg)
             (-> raw-def
+                expand-stream-combinators
                 expand-bracket-list-arms
                 inject-implicit-entry-transition
                 inject-init-staged-field-decls

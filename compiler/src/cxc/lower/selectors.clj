@@ -81,6 +81,20 @@
    :c-type "NSHashTable *"
    :attrs  ["nonatomic" "strong"]})
 
+(defn stream-transducers-ivar-name
+  "hickey-cycle-315 — parallel per-stream `_stream_transducers_<name>`
+   NSMapTable storing subscriber → _CxcXf (block). Weak keys so
+   subscribers can dealloc without leaking, strong values so blocks
+   outlive their creation scope."
+  [stream-name]
+  (str "_stream_transducers_" stream-name))
+
+(defn stream-transducers-prop
+  [stream-name]
+  {:name   (subs (stream-transducers-ivar-name stream-name) 1)
+   :c-type "NSMapTable *"
+   :attrs  ["nonatomic" "strong"]})
+
 (defn stream-source-methods
   "Synthesize the per-stream ivars, init statements, and methods for
    an atom that emits `streams`. `typed-payloads` maps stream-name →
@@ -91,11 +105,17 @@
   [source-class stream-order typed-payloads]
   (if (empty? stream-order)
     {:properties [] :init-stmts [] :methods []}
-    (let [props     (mapv stream-subscribers-prop stream-order)
-          init-stmts (mapv (fn [nm]
-                             {:node :hashtable-init
-                              :ivar (stream-subscribers-ivar-name nm)})
-                           stream-order)
+    (let [props     (into (mapv stream-subscribers-prop stream-order)
+                          (mapv stream-transducers-prop stream-order))
+          init-stmts (into
+                      (mapv (fn [nm]
+                              {:node :hashtable-init
+                               :ivar (stream-subscribers-ivar-name nm)})
+                            stream-order)
+                      (mapv (fn [nm]
+                              {:node :maptable-weak-strong-init
+                               :ivar (stream-transducers-ivar-name nm)})
+                            stream-order))
           emit-methods
           (mapv (fn [nm]
                   (let [payload (get typed-payloads nm [])
@@ -108,15 +128,16 @@
                      :selector    (stream-emit-selector nm keys)
                      :return-type "void"
                      :params      method-params
-                     ;; Layer 5b Step 6b: fanout dispatches to subscribers
-                     ;; with `sender: self` prepended to the user payload.
-                     ;; :arg-names / :arg-c-types match `stream-selector`
-                     ;; (which now also prepends "sender").
-                     :body        [{:node        :stream-fanout
-                                    :ivar        (stream-subscribers-ivar-name nm)
-                                    :selector    (stream-selector source-class nm keys)
-                                    :arg-names   (into ["sender"] (map c-safe-id keys))
-                                    :arg-c-types (into ["id"] c-types)
+                     ;; hickey-cycle-315 — fanout now routes each event
+                     ;; through the per-subscriber transducer (if any)
+                     ;; stored in `_stream_transducers_<nm>`. Subscribers
+                     ;; without a transducer dispatch directly as before.
+                     :body        [{:node          :stream-fanout
+                                    :ivar          (stream-subscribers-ivar-name nm)
+                                    :xf-ivar       (stream-transducers-ivar-name nm)
+                                    :selector      (stream-selector source-class nm keys)
+                                    :arg-names     (into ["sender"] (map c-safe-id keys))
+                                    :arg-c-types   (into ["id"] c-types)
                                     :prepend-self? true}]}))
                 stream-order)
           ;; Layer 4b: nullable-slot dynamic subscription. When a slot
@@ -124,6 +145,8 @@
           ;; are nil-message-safe (Cocoa), so callers pass whatever's in
           ;; the slot without pre-checking.
           per-stream-selector (fn [verb nm] (str "cxc_" verb "SubscriberFor_" nm ":"))
+          per-stream-with-xf-selector (fn [nm]
+                                        (str "cxc_addSubscriberFor_" nm ":withXf:"))
           per-stream-method   (fn [verb body-node-kind]
                                 (mapv (fn [nm]
                                         {:node        :objc-method
@@ -131,8 +154,21 @@
                                          :return-type "void"
                                          :params      [{:name "sub" :c-type "id"}]
                                          :body        [{:node body-node-kind
-                                                        :ivar (stream-subscribers-ivar-name nm)}]})
+                                                        :ivar (stream-subscribers-ivar-name nm)
+                                                        :xf-ivar (when (= body-node-kind :stream-remove-sub)
+                                                                   (stream-transducers-ivar-name nm))}]})
                                       stream-order))
+          per-stream-add-with-xf
+          (mapv (fn [nm]
+                  {:node        :objc-method
+                   :selector    (per-stream-with-xf-selector nm)
+                   :return-type "void"
+                   :params      [{:name "sub" :c-type "id"}
+                                 {:name "xf"  :c-type "_CxcXf"}]
+                   :body        [{:node   :stream-add-sub-with-xf
+                                  :ivar   (stream-subscribers-ivar-name nm)
+                                  :xf-ivar (stream-transducers-ivar-name nm)}]})
+                stream-order)
           generic-method      (fn [verb generic-selector]
                                 {:node        :objc-method
                                  :selector    generic-selector
@@ -153,4 +189,5 @@
        :methods    (-> emit-methods
                        (into per-stream-add)
                        (into per-stream-remove)
+                       (into per-stream-add-with-xf)
                        (conj generic-add generic-remove))})))

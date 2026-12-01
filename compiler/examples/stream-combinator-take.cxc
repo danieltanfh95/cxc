@@ -1,0 +1,34 @@
+def Ticker(limit: Int!):
+    use console: Console
+    n: Int
+
+    -> ticking
+        n => 0
+        self :> tick
+
+    ticking <: tick -> ticking
+        |: n < limit
+        n => n + 1
+        self :> tick
+        :> tick_fired
+
+    ticking <: tick -> end
+        |: n == limit
+        :> done_all
+
+def main:
+    use console: Console
+    t: Ticker
+    seen: Int
+
+    -> init
+        t => Ticker(limit: 10)
+        seen => 0
+    init -> running
+
+    running <: t.tick_fired.take(3) -> running
+        seen => seen + 1
+        console.write("saw-" + seen.to_string())
+
+    running <: t.done_all -> end
+        console.write("final-seen-" + seen.to_string())

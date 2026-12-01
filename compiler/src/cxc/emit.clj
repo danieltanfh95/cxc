@@ -1179,6 +1179,60 @@
                           branches)))
 
     :raw-c    (:text node)
+    :raw-xf-stream-subscribe
+    ;; hickey-cycle-315 — arm-head combinator chain registers via the
+    ;; `-cxc_addSubscriberFor_<n>:withXf:` variant. The chain is emitted
+    ;; outer-first so `.filter(p).first()` reaches .filter first, then
+    ;; .first. Each combinator becomes a block that holds its own
+    ;; `__block` state (counter for take, flag for first); composition
+    ;; threads them with `_cxc_xf_compose`. For single-combinator chains
+    ;; the compose helper is skipped and the single block is passed
+    ;; directly.
+    (let [field       (:field node)
+          stream-name (:stream-name node)
+          chain       (:chain node)
+          combinator-block
+          (fn [entry]
+            (case (:name entry)
+              "first"
+              (str "({\n"
+                   "    __block BOOL __cxc_fired_first = NO;\n"
+                   "    (_CxcXf)^BOOL(id _evt, void (^_k)(id)) {\n"
+                   "        if (__cxc_fired_first) return NO;\n"
+                   "        __cxc_fired_first = YES;\n"
+                   "        _k(_evt);\n"
+                   "        return NO;\n"
+                   "    };\n"
+                   "})")
+              "take"
+              (let [n-arg  (first (:args entry))
+                    n-text (emit-expr n-arg)]
+                (str "({\n"
+                     "    __block int64_t __cxc_take_left = (int64_t)("
+                     n-text ");\n"
+                     "    (_CxcXf)^BOOL(id _evt, void (^_k)(id)) {\n"
+                     "        if (__cxc_take_left <= 0) return NO;\n"
+                     "        __cxc_take_left--;\n"
+                     "        _k(_evt);\n"
+                     "        return __cxc_take_left > 0;\n"
+                     "    };\n"
+                     "})"))
+              (throw (ex-info
+                      (str "hickey-cycle-315 emit: combinator `"
+                           (:name entry) "` is parse-accepted but not "
+                           "yet emittable — only `first` and `take` "
+                           "land in this cycle.")
+                      {:combinator (:name entry)}))))
+          xf-expr
+          (if (= 1 (count chain))
+            (combinator-block (first chain))
+            (reduce (fn [acc entry]
+                      (str "_cxc_xf_compose(" (combinator-block entry)
+                           ", " acc ")"))
+                    (combinator-block (last chain))
+                    (reverse (butlast chain))))]
+      (str "[_" field " cxc_addSubscriberFor_" stream-name
+           ":self withXf:" xf-expr "];"))
     :raw-stream-subscribe
     ;; Layer 5c Step 8: method-returned Stream subscribe. Emits as a
     ;; scoped block so the temporary CxcStream reference doesn't
@@ -1746,28 +1800,64 @@
     ;; freely, entries auto-disappear (design §18). Zero-cost when no
     ;; subscribers ever register.
     (str (:ivar node) " = [NSHashTable weakObjectsHashTable];")
+    :maptable-weak-strong-init
+    ;; hickey-cycle-315 — NSMapTable keyed on subscriber (weak) with
+    ;; strong _CxcXf block values. Weak keys so a subscriber dealloc
+    ;; drops the transducer alongside it; strong values so the block
+    ;; survives past the caller's scope.
+    (str (:ivar node)
+         " = [NSMapTable mapTableWithKeyOptions:NSMapTableWeakMemory"
+         " valueOptions:NSMapTableStrongMemory];")
     :stream-fanout
     ;; Emit-method body for a compiler-synthesized stream. Iterates the
     ;; subscriber hashtable and cxc_send_async's each with a block that
     ;; dispatches the compile-time-known subscriber-side selector
-    ;; (`cxc_stream_<name>_from_<Source>[With<k>:]`). Sub is captured by
-    ;; block per-iteration under ARC (retained for block lifetime, released
-    ;; after execution — safe against sub dealloc between fanout + fire).
-    ;; Payload args are captured by value into the block (primitives copy,
-    ;; records copy, atom pointers strong-retain under ARC).
-    (let [ivar (:ivar node)
-          sel  (:selector node)
-          keys (:arg-names node)
+    ;; (`cxc_stream_<name>_from_<Source>[With<k>:]`).
+    ;;
+    ;; hickey-cycle-315 — events route through the subscriber's
+    ;; transducer (if any) before dispatch. The transducer block
+    ;; returns NO to signal end-of-subscription; we defer removal to
+    ;; after the enumeration to avoid mutation during iteration.
+    (let [ivar    (:ivar node)
+          xf-ivar (:xf-ivar node)
+          sel     (:selector node)
+          keys    (:arg-names node)
           ;; Layer 5b Step 6b: the fanout site injects the SOURCE as
           ;; the value for the leading `sender:` arg. Arg-name "sender"
           ;; is a marker; at emit we substitute `self` (the source atom
           ;; itself). Every other key names a param of the enclosing
           ;; emit-method and carries through as a plain identifier.
           arg-value (fn [k] (if (= "sender" k) "self" k))
-          send-expr (objc-send-str "sub" sel keys arg-value)]
-      (str "for (id sub in " ivar ") {\n"
-           "    cxc_send_async(sub, \"" (escape-c-string sel) "\", ^{ " send-expr "; });\n"
-           "}"))
+          send-expr (objc-send-str "sub" sel keys arg-value)
+          dispatch-stmt (str "cxc_send_async(sub, \""
+                             (escape-c-string sel)
+                             "\", ^{ " send-expr "; });")]
+      (if xf-ivar
+        (str "NSMutableArray *_dead = nil;\n"
+             "for (id sub in " ivar ") {\n"
+             "    _CxcXf xf = [" xf-ivar " objectForKey:sub];\n"
+             "    if (xf == nil) {\n"
+             "        " dispatch-stmt "\n"
+             "    } else {\n"
+             "        BOOL alive = xf((id)self, ^(id _evt) {\n"
+             "            (void)_evt;\n"
+             "            " dispatch-stmt "\n"
+             "        });\n"
+             "        if (!alive) {\n"
+             "            if (_dead == nil) _dead = [NSMutableArray array];\n"
+             "            [_dead addObject:sub];\n"
+             "        }\n"
+             "    }\n"
+             "}\n"
+             "if (_dead != nil) {\n"
+             "    for (id sub in _dead) {\n"
+             "        [" ivar " removeObject:sub];\n"
+             "        [" xf-ivar " removeObjectForKey:sub];\n"
+             "    }\n"
+             "}")
+        (str "for (id sub in " ivar ") {\n"
+             "    " dispatch-stmt "\n"
+             "}")))
     :stream-add-sub
     ;; Per-stream `-cxc_addSubscriberFor_<name>:` body. Direct
     ;; addObject under Layer 4 single-thread — all init runs on main
@@ -1779,12 +1869,30 @@
     ;; main → waits for main thread). Layer 4c will re-add the sync
     ;; wrap once queues target concurrent globals.
     (str "[" (:ivar node) " addObject:sub];")
+    :stream-add-sub-with-xf
+    ;; hickey-cycle-315 — Per-stream `-cxc_addSubscriberFor_<n>:withXf:`
+    ;; body. Adds the subscriber to the hashtable and records the
+    ;; transducer block under that subscriber key. A nil xf registers a
+    ;; subscriber without a transducer (same as the plain add path).
+    (let [ivar    (:ivar node)
+          xf-ivar (:xf-ivar node)]
+      (str "[" ivar " addObject:sub];\n"
+           "if (xf != nil) {\n"
+           "    [" xf-ivar " setObject:xf forKey:sub];\n"
+           "}"))
     :stream-remove-sub
     ;; Mirror of :stream-add-sub for slot-setter unsubscribe path
     ;; (Layer 4b nullable-slot dynamic subscription). NSHashTable's
     ;; removeObject: no-ops when the object isn't present, which
     ;; happens naturally at first assignment (nothing to remove yet).
-    (str "[" (:ivar node) " removeObject:sub];")
+    ;; hickey-cycle-315 — also drops any registered transducer so a
+    ;; later re-subscribe without a combinator chain gets fresh state.
+    (let [ivar    (:ivar node)
+          xf-ivar (:xf-ivar node)]
+      (if xf-ivar
+        (str "[" ivar " removeObject:sub];\n"
+             "[" xf-ivar " removeObjectForKey:sub];")
+        (str "[" ivar " removeObject:sub];")))
     :slot-setter-body
     ;; Layer 4b slot setter for a nullable atom field that is a
     ;; subscription root. Sequence: early-return on identity match,
@@ -3127,6 +3235,34 @@
        "        a.cxc_owned_resources = arr;\n"
        "    }\n"
        "    [arr addObject:resource];\n"
+       "}\n\n"
+       ;; hickey-cycle-315 — stream combinator transducers.
+       ;;
+       ;; A transducer block intercepts a stream event before dispatch.
+       ;; Signature: `BOOL xf(id event, void (^k)(id))`. The block may:
+       ;;   - call `k(event)` or `k(transformed)` to forward dispatch,
+       ;;   - skip `k` entirely (filter miss),
+       ;;   - return NO to signal the subscription is done (first / take).
+       ;; Returns YES to keep the subscription alive.
+       ;;
+       ;; Combinators are compiler-blessed and generated inline at the
+       ;; subscription site (lower.clj). Chain composition is compile-
+       ;; time: `source.ev.filter(p).first()` lowers to one composed
+       ;; block, so there's no `comp` dispatched at runtime by default.
+       ;; The `_cxc_xf_compose` helper is still provided for cases where
+       ;; the lower emits a two-stage compose (e.g. mixing a user-literal
+       ;; predicate with a known combinator).
+       "typedef BOOL (^_CxcXf)(id event, void (^dispatchFn)(id));\n\n"
+       "static inline _CxcXf _cxc_xf_compose(_CxcXf outer, _CxcXf inner) {\n"
+       "    if (outer == nil) return inner;\n"
+       "    if (inner == nil) return outer;\n"
+       "    return ^BOOL(id e, void (^k)(id)) {\n"
+       "        __block BOOL innerAlive = YES;\n"
+       "        BOOL outerAlive = outer(e, ^(id e2) {\n"
+       "            innerAlive = inner(e2, k);\n"
+       "        });\n"
+       "        return outerAlive && innerAlive;\n"
+       "    };\n"
        "}\n\n"
        ;; Layer 5 Step 7 — CxcStream: first-class stream value.
        ;; Method-returning-stream calls (e.g. clock.every(rate) at

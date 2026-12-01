@@ -993,6 +993,15 @@
   (testing "bracket-list-arm.cxc — hickey-cycle-315: `<: [a.ev, b.ev] -> phase` arm-head expands at post-parse into N single-source transitions sharing the body. Payload destructure is rejected in the parser (payload types may differ across sources); authors discriminate via `.phase()` post-hoc. Two atoms Fetcher and Timer each emit `:> died`; main's `waiting <: [f.died, t.died] -> end` fires on whichever lands first."
     (expect-output "bracket-list-arm" "one-died\n")))
 
+(deftest end-to-end-cycle-315-stream-combinator-first
+  (testing "stream-combinator-first.cxc — hickey-cycle-315: `.first()` at arm-head registers a transducer on the subscription that fires the dispatch once then returns NO to retire itself. Counter emits `:> finished` on terminal transition; main's `.first()` arm fires exactly once, prints `first-arrived`, and transitions to end. Verifies the _CxcXf transducer plumbing (xf map, deferred-removal fanout, subscribe-with-xf) end-to-end."
+    (expect-output "stream-combinator-first" "0\n1\n2\ndone\nfirst-arrived\n")))
+
+(deftest end-to-end-cycle-315-stream-combinator-take
+  (testing "stream-combinator-take.cxc — hickey-cycle-315: `.take(n)` at arm-head registers a transducer that forwards n events then returns NO. Ticker emits 10 `:> tick_fired`s then `:> done_all`; main's `.take(3)` arm fires exactly three times, then the done_all arm reports the final count."
+    (expect-output "stream-combinator-take"
+                   "saw-0\nsaw-1\nsaw-2\nfinal-seen-3\n")))
+
 (deftest end-to-end-atom-on-enter-self-field
   (testing "atom-on-enter-self-field.cxc — then: hp => max_hp reads sibling data field (unqualified → self ivar)"
     (expect-output "atom-on-enter-self-field" "30\n")))

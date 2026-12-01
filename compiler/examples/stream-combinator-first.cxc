@@ -1,0 +1,29 @@
+def Counter(limit: Int!):
+    use console: Console
+    n: Int
+
+    -> counting
+        n => 0
+        self :> tick
+
+    counting <: tick -> counting
+        |: n < limit
+        console.write(n.to_string())
+        n => n + 1
+        self :> tick
+
+    counting <: tick -> end
+        |: n == limit
+        console.write("done")
+        :> finished
+
+def main:
+    use console: Console
+    counter: Counter
+
+    -> init
+        counter => Counter(limit: 3)
+    init -> running
+
+    running <: counter.finished.first() -> end
+        console.write("first-arrived")
