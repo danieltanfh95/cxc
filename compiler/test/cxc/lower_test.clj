@@ -8060,3 +8060,44 @@ def main:
                                 (tree-seq coll? seq prog))]
       (is (seq nsvalue-boxes)
           "at least one :objc-nsvalue-box Cell node emitted by the Seq-map boxing recipe"))))
+
+(deftest effect-confinement-a-warns-on-plugin-leak
+  (testing "effect confinement A (2026-12-01) — `=>` that stages a
+            use-slot capability into a non-use field warns to stderr
+            and continues compiling. Respects §3.5 warn-don't-block.
+            Uses the phantom `SystemPanic` cap to keep the test free
+            of prelude-FFI plumbing; the lint tracks slot names, not
+            cap kinds, so any use-slot is sufficient."
+    (let [sw (java.io.StringWriter.)
+          prog (binding [*err* sw]
+                 (lower-src+prelude (str "def main:\n"
+                                 "    use panic: SystemPanic\n"
+                                 "    escaped: SystemPanic\n"
+                                 "\n"
+                                 "    -> running\n"
+                                 "        escaped => panic\n"
+                                 "\n"
+                                 "    -> end\n")))
+          warnings (str sw)]
+      (is (some? prog) "program compiles cleanly (warning is non-fatal)")
+      (is (str/includes? warnings "atom `main` stages `escaped => panic`")
+          "warning identifies the leaking atom and the exact alias")
+      (is (str/includes? warnings "escapes its slot binding")
+          "warning explains the capability has leaked its use-slot")
+      (is (str/includes? warnings "Either rename `escaped` into a `use` slot")
+          "warning points at rename as the primary fix"))))
+
+(deftest effect-confinement-a-no-warn-on-clean-cap-use
+  (testing "effect confinement A — a program that holds a `use
+            panic: SystemPanic` slot but never aliases it into a
+            non-use field emits no leak warning."
+    (let [sw (java.io.StringWriter.)
+          prog (binding [*err* sw]
+                 (lower-src+prelude (str "def main:\n"
+                                 "    use panic: SystemPanic\n"
+                                 "    -> running\n"
+                                 "    -> end\n")))
+          warnings (str sw)]
+      (is (some? prog) "program compiles cleanly")
+      (is (not (str/includes? warnings "escapes its slot binding"))
+          "no leak warning when no `=>` aliases the capability"))))

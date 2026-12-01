@@ -764,6 +764,54 @@
               "or merge the bodies into one arm.")
          (first raw-txns))))))
 
+(defn- walk-then-updates
+  "Walk a seq of transitions and yield every `{:field :expr}` update
+   entry found inside `:then-clause` nodes. Pure traversal; used by
+   the plugin-leak lint."
+  [transitions]
+  (let [out (atom [])]
+    (walk/postwalk
+      (fn [n]
+        (when (and (map? n) (= :then-clause (:node n)))
+          (doseq [u (:updates n)]
+            (swap! out conj u)))
+        n)
+      transitions)
+    @out))
+
+(defn- validate-no-plugin-leaks!
+  "Effect confinement A (2026-12-01) — warn when `=>` writes a plugin
+   capability object (held in a `use` slot) into a non-`use` field on
+   the same atom. The aliased field escapes the use-slot binding and
+   lets downstream arms invoke the capability without the slot's
+   intent being visible at the author's declaration site. Direct
+   dataflow only: catches `escaped => fs` where `fs` is a use-slot
+   identifier. Nested aliasing (method-call-returned caps, let-chain
+   aliases) stays out of scope at v1.0 — v1.0 has no statement let
+   and no method that returns a cap, so the direct pattern is the
+   realistic surface. Honours the spec §3.5 warn-don't-block stance:
+   stderr only, no compile error."
+  [atom-name use-caps transitions]
+  (let [slot-names (set (map :name use-caps))]
+    (when (seq slot-names)
+      (doseq [u (walk-then-updates transitions)]
+        (let [lhs (:field u)
+              rhs (:expr u)]
+          (when (and (not (contains? slot-names lhs))
+                     (= :ident (:node rhs))
+                     (contains? slot-names (:name rhs)))
+            (eprintln
+              (str "warning: atom `" atom-name "` stages `"
+                   lhs " => " (:name rhs) "`; this aliases the "
+                   "`use " (:name rhs) ": ...` capability into "
+                   "a non-`use` field, so the capability object "
+                   "escapes its slot binding. Downstream reads of "
+                   "`" lhs "` can invoke the capability without "
+                   "declaring the intent. Either rename `" lhs
+                   "` into a `use` slot, or pass the capability "
+                   "through a method argument instead of staging "
+                   "it onto a data field."))))))))
+
 (defn- phase-chain-transition?
   "hickey-cycle-314 D8 — `a -> b` sugar form: source is a named phase,
    no receive glyph, no `|:` proposition guards, not a phase-swallow
@@ -1490,6 +1538,12 @@
              raw-use-caps  (mapv (fn [c] {:name (:name c)
                                           :type-name (base-type-name (:type c))})
                                  use-caps)
+             ;; Effect confinement A (2026-12-01) — warn when a `=>`
+             ;; stages a use-slot capability into a non-`use` field,
+             ;; aliasing the cap out of its declared slot. Stderr
+             ;; warning only; respects §3.5 warn-don't-block. See
+             ;; docs/design/trace-as-runtime-artifact.md.
+             _             (validate-no-plugin-leaks! name raw-use-caps transitions)
              ;; Streams this atom EMITS (untargeted `:>` in any transition
              ;; body). Indexed by stream name; the ordered list preserves
              ;; declaration order so the emitted ivars + methods have a
