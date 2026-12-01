@@ -2319,6 +2319,31 @@
     (at? tokens pos :glyph "*")
     [{:source {:node :wildcard-msg} :payload [] :params nil} (inc pos)]
 
+    ;; hickey-cycle-315 — bracket-list arm head: `<: [a.event, b.event] -> phase`.
+    ;; Any listed source firing runs the arm. Payload destructure is not
+    ;; permitted here (payloads differ across sources); discriminate via
+    ;; `.phase()` on the target atoms post-hoc. Post-parse pass
+    ;; `expand-bracket-list-arms` desugars to one transition per source
+    ;; sharing the body.
+    (at? tokens pos :punct "[")
+    (let [[sources p]
+          (loop [p (inc pos) acc []]
+            (cond
+              (at? tokens p :punct "]") [acc (inc p)]
+              (and (seq acc) (at? tokens p :punct ","))
+              (let [[e p] (parse-expr tokens (inc p))]
+                (recur p (conj acc e)))
+              (empty? acc)
+              (let [[e p] (parse-expr tokens p)]
+                (recur p (conj acc e)))
+              :else
+              (fail! tokens p
+                     "expected `,` or `]` inside bracket-list arm head")))]
+      (when (< (count sources) 2)
+        (fail! tokens pos
+               "bracket-list arm head requires at least two sources; use the plain `<: source.event` form for a single source"))
+      [{:source {:node :bracket-list :sources sources} :payload [] :params nil} p])
+
     ;; F67 L3 — typed-params form: `<ident>(<params>)`.
     ;; F70 I5 — also populate `:payload` so non-handler-shape
     ;; transitions (which read `:payload` for message-shape
@@ -3045,6 +3070,33 @@
                    :phase-swallow? false}
             (:replace? n) (assoc :replace? true)))))
     body)))
+
+(defn- expand-bracket-list-arms
+  "hickey-cycle-315 — bracket-list arm head desugar.
+
+   For each transition whose receive-source is `{:node :bracket-list
+   :sources [...]}`, emit one transition per source with the body
+   duplicated. Downstream passes see N ordinary single-source arms.
+
+   Payload destructure is already rejected at parse time (bracket-list
+   sources may carry different payload types; discriminate via
+   `.phase()` post-hoc)."
+  [def-node]
+  (let [body (:body def-node)
+        expand
+        (fn [item]
+          (if-not (and (= :transition (:node item))
+                       (= :bracket-list
+                          (get-in item [:receive :msg :source :node])))
+            [item]
+            (let [{:keys [sources]} (get-in item [:receive :msg :source])
+                  base-msg (get-in item [:receive :msg])]
+              (mapv (fn [src]
+                      (assoc-in item [:receive :msg]
+                                (assoc base-msg :source src)))
+                    sources))))
+        new-body (vec (mapcat expand body))]
+    (assoc def-node :body new-body)))
 
 (defn- inject-implicit-entry-transition
   "hickey-cycle-315 Phase 2 (2026-12-01) — elision of empty `-> init`.
@@ -4012,6 +4064,7 @@
                 (seq ctor)
                 queue-cfg)
             (-> raw-def
+                expand-bracket-list-arms
                 inject-implicit-entry-transition
                 inject-init-staged-field-decls
                 promote-bound-colon-dash-fields-to-observables

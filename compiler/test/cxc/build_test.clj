@@ -989,6 +989,10 @@
   (testing "atom-phase-obs.cxc — hickey-cycle-315: `.phase()` on a non-container atom returns the current phase name as a String, backed by the existing `@property phase` already declared on every atom class. No method-index entry; lower-method-call sugar emits `:objc-msg` with selector `phase` directly. Worker transitions init→end; after dispatch settles, `w.phase()` reads `end` and the completion-guard idiom `w.phase() == \"end\"` matches."
     (expect-output "atom-phase-obs" "end\nended\n")))
 
+(deftest end-to-end-cycle-315-bracket-list-arm
+  (testing "bracket-list-arm.cxc — hickey-cycle-315: `<: [a.ev, b.ev] -> phase` arm-head expands at post-parse into N single-source transitions sharing the body. Payload destructure is rejected in the parser (payload types may differ across sources); authors discriminate via `.phase()` post-hoc. Two atoms Fetcher and Timer each emit `:> died`; main's `waiting <: [f.died, t.died] -> end` fires on whichever lands first."
+    (expect-output "bracket-list-arm" "one-died\n")))
+
 (deftest end-to-end-atom-on-enter-self-field
   (testing "atom-on-enter-self-field.cxc — then: hp => max_hp reads sibling data field (unqualified → self ivar)"
     (expect-output "atom-on-enter-self-field" "30\n")))
