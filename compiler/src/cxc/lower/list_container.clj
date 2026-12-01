@@ -49,10 +49,25 @@
 (defn- wrap-buf-into-new-list-c
   "C snippet: construct a new `class-name` wrapping the `__buf`
    NSMutableArray local and return it. Shared tail of filter / sort /
-   concat / slice."
-  [class-name]
-  (str class-name " *__r = [[" class-name " alloc] "
-       "initWithelements:__buf]; return __r;"))
+   concat / slice.
+
+   hickey-cycle-315 — carries fan-in subscribers from `self` (the rebuild
+   source) to the new list. Without this, a rebuild via .filter / .sort /
+   .concat / .slice stranded the downstream subscribers on the old list,
+   which could dealloc once the owning field re-pointed at the new list,
+   so element-side emits landed in nil weak refs."
+  ([class-name]
+   (wrap-buf-into-new-list-c class-name nil))
+  ([class-name fanin-streams]
+   (str class-name " *__r = [[" class-name " alloc] "
+        "initWithelements:__buf]; "
+        (str/join " "
+                  (map (fn [nm]
+                         (str "for (id __sub in "
+                              "[self.stream_subscribers_" nm " allObjects]) { "
+                              "[__r->_stream_subscribers_" nm " addObject:__sub]; }"))
+                       (or fanin-streams [])))
+        " return __r;")))
 
 (defn- list-at-envelope-c-type
   "The `_Cxc_Optional_<T>` envelope C name for the element type."
@@ -335,6 +350,25 @@
                                                                      (str "[e cxc_addSubscriberFor_"
                                                                           nm ":__r];"))
                                                                    fanin-streams))
+                                                    ;; hickey-cycle-315 — carry subscribers from
+                                                    ;; OLD list to NEW list. Before this fix a
+                                                    ;; rebuild via .append would strand the old
+                                                    ;; list's subscribers: the old list dealloc'd
+                                                    ;; once the owning field pointed at the new
+                                                    ;; list, and death signals from elements
+                                                    ;; forwarded into the now-nil weak ref. The
+                                                    ;; NEW list must inherit the OLD list's
+                                                    ;; downstream subscribers so delivery spans
+                                                    ;; the list-version boundary.
+                                                    " "
+                                                    (str/join " "
+                                                              (map (fn [nm]
+                                                                     (str "for (id __sub in "
+                                                                          "[self.stream_subscribers_"
+                                                                          nm " allObjects]) { "
+                                                                          "[__r->_stream_subscribers_"
+                                                                          nm " addObject:__sub]; }"))
+                                                                   fanin-streams))
                                                     " return __r;")}]}
                          ;; A5 — immutable filter. Iterates _elements,
                          ;; applies the pred block, collects matches
@@ -349,7 +383,7 @@
                                          :text (str "NSMutableArray *__buf = [NSMutableArray array]; "
                                                     "for (id __e in _elements) { "
                                                     "if (pred(__e)) [__buf addObject:__e]; } "
-                                                    (wrap-buf-into-new-list-c class-name))}]}
+                                                    (wrap-buf-into-new-list-c class-name fanin-streams))}]}
                          ;; 2026-09-20 — fresh empty `List of T`. Instance
                          ;; method (receiver carries T); returns a new
                          ;; container backed by an empty NSMutableArray.
@@ -384,7 +418,7 @@
                                                     "if (__ka < __kb) return NSOrderedAscending; "
                                                     "if (__ka > __kb) return NSOrderedDescending; "
                                                     "return NSOrderedSame; }]; "
-                                                    (wrap-buf-into-new-list-c class-name))}]}
+                                                    (wrap-buf-into-new-list-c class-name fanin-streams))}]}
                          ;; 2026-10-01 — `.concat(other)` returns a new
                          ;; List containing self's elements followed by
                          ;; other's elements. Both must share element
@@ -398,7 +432,7 @@
                                                     "[NSMutableArray arrayWithArray:_elements]; "
                                                     "if (other) [__buf addObjectsFromArray:"
                                                     "[other elements]]; "
-                                                    (wrap-buf-into-new-list-c class-name))}]}
+                                                    (wrap-buf-into-new-list-c class-name fanin-streams))}]}
                          ;; 2026-10-01 — `.slice(start, end)` returns a new
                          ;; List with elements in [start, end). End is
                          ;; exclusive. Out-of-bound ranges are clamped to
@@ -419,7 +453,7 @@
                                                     "(NSUInteger)(__e - __s))]; "
                                                     "NSMutableArray *__buf = "
                                                     "[NSMutableArray arrayWithArray:__sub]; "
-                                                    (wrap-buf-into-new-list-c class-name))}]}]
+                                                    (wrap-buf-into-new-list-c class-name fanin-streams))}]}]
                         (cond-> (into (vec forwarding-methods)
                                       (:methods stream-parts))
                           ;; 2026-09-16 — `.at(i) :- T` (nullable T).
@@ -478,7 +512,7 @@
                                                            "[NSMutableArray array]; "
                                                            "for (id __e in _elements) { "
                                                            "[__buf addObject:@(fn(__e))]; } "
-                                                           (wrap-buf-into-new-list-c class-name))}]})
+                                                           (wrap-buf-into-new-list-c class-name fanin-streams))}]})
                           (= element-name "Int")
                           (conj {:name        "map_indexedWithfn"
                                  :selector    "map_indexedWithfn:"
@@ -490,7 +524,7 @@
                                                            "[_elements enumerateObjectsUsingBlock:"
                                                            "^(id __e, NSUInteger __i, BOOL *__stop) { "
                                                            "[__buf addObject:@(fn(__e, __i))]; }]; "
-                                                           (wrap-buf-into-new-list-c class-name))}]})
+                                                           (wrap-buf-into-new-list-c class-name fanin-streams))}]})
                           ;; hickey-cycle-295 — cross-type `.map` for
                           ;; `List of Int → List of String`. Block returns
                           ;; `NSString *` directly (reference type, no
@@ -531,7 +565,7 @@
                                                            "[NSMutableArray array]; "
                                                            "for (id __e in _elements) { "
                                                            "[__buf addObject:@(fn(__e))]; } "
-                                                           (wrap-buf-into-new-list-c class-name))}]})
+                                                           (wrap-buf-into-new-list-c class-name fanin-streams))}]})
                           (= element-name "Bool")
                           (conj {:name        "map_indexedWithfn"
                                  :selector    "map_indexedWithfn:"
@@ -543,7 +577,7 @@
                                                            "[_elements enumerateObjectsUsingBlock:"
                                                            "^(id __e, NSUInteger __i, BOOL *__stop) { "
                                                            "[__buf addObject:@(fn(__e, __i))]; }]; "
-                                                           (wrap-buf-into-new-list-c class-name))}]})
+                                                           (wrap-buf-into-new-list-c class-name fanin-streams))}]})
                           ;; hickey-cycle-296 — cross-type `.map` for
                           ;; `List of Bool → List of String`. Row-render
                           ;; shape used by game-of-life's `row_at` once
