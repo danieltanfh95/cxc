@@ -160,15 +160,37 @@ Reading `results.value` in the `done` phase returns the final list.
 
 ## Status
 
-Q1 and Q2 resolved 2026-12-01 to the lambda form, which collapses
-both questions into the same answer. Q3 open, choice is `Reduced of T`
-wrapper (recommended) vs eager-marked observation vs `accumulated`
-keyword.
+All design questions resolved 2026-12-01.
 
-Implementation can proceed once Q3 lands. The lambda form fits the
-method-index discipline (it's an ordinary method on the list-
-container class taking a lambda) and reuses existing lambda
-lowering.
+Q1 and Q2 — lambda form `atoms.events_of(a => a.died)`. One method
+on `List of Atom`. The single-atom case uses `atom.died` directly
+and needs no new method.
 
-P2 (`-> init` elision) landed 2026-12-01 independently, see commit
-868dc7e.
+Q3 — `Reduced of T` wrapper for the observation value plus a
+transducer-based lowering construction underneath. The method
+chain `.filter().map().reduce()` is sugar for a composed transducer
+that walks the stream once. Standalone transducers are first-class
+values for pipeline reuse across sources.
+
+Q4 — Dissolved. `.first()` replaces `.race()` with FRP semantics.
+Losers keep running to natural completion, their events are
+discarded by the first-coordinator atom. No `Cancellable` protocol,
+no `cancel_phase:` declaration. Cancellation is a later orthogonal
+combinator (`.first_cancel` + `Cancellable`) if ever needed.
+
+Q5 — Timestamp order in merged streams, deterministic trace replay.
+
+Q6 — `.take_until` unsubscribes at the boundary and logs the cutoff
+in the trace as an event. Source atom keeps running.
+
+Q7 — Compile error when the `.events_of` lambda returns a
+non-stream expression.
+
+Noted but out of scope. Message queue, output streams, and trace
+are three surfaces on conceptually one atom-wide event stream.
+Current runtime keeps the three-mechanism split for perf. Cycle-315
+surface aligns with the unified view so a later runtime move stays
+additive. Full unification is Phase 5 research tier.
+
+Implementation (P1.2 — P1.5) unblocked. P2 landed 2026-12-01 as
+commit 868dc7e.
