@@ -3491,6 +3491,102 @@
        :name  arg-name}
       lowered)))
 
+(defn- try-fuse-first-p-int-list
+  "hickey-cycle-315 step 2b — chain fusion: `xs.first(p)` and
+   `xs.filter(p).at(0)` on `List of Int` lower to a bounded fold —
+   iterate `_elements`, apply the predicate, capture the first
+   match, break. Returns `_Cxc_Optional_Int64` ({.present = 1,
+   .value = <x>} on hit, {0} on miss).
+
+   Both entry points funnel here so authors may write either form
+   without reshaping for fusion. The un-fused path would alloc a
+   filtered intermediate list then index [0], which is linear-with-
+   alloc; the fused form is linear-no-alloc with early exit on the
+   first match."
+  [call-node ctx]
+  (let [dot         (:callee call-node)
+        method-name (:field dot)
+        args        (:args call-node)]
+    (cond
+      ;; `.first(p)` direct form.
+      (and (= "first" method-name)
+           (= 1 (count args))
+           (= :lambda (get-in args [0 :value :node])))
+      (let [target-ty (unwrap-tk (infer-type (:target dot) ctx))
+            list-kind (when (and (map? target-ty) (:atom target-ty))
+                        (:kind (env/env-lookup ctx :atom-env
+                                               (:atom target-ty))))
+            elem-name (when (= :list-container list-kind)
+                        (:element-type (env/env-lookup
+                                        ctx :atom-env (:atom target-ty))))]
+        (when (= "Int" elem-name)
+          (let [target-lo (lower-expr (:target dot) ctx)
+                lam       (get-in args [0 :value])
+                user-param (c-safe-id (get-in lam [:params 0 :name]))
+                body-ctx  (-> ctx
+                              (assoc-in [:locals (get-in lam [:params 0 :name])] :int)
+                              (update :c-param-names
+                                      (fnil conj #{}) (get-in lam [:params 0 :name])))
+                body-lo   (lower-expr (:body lam) body-ctx)]
+            {:node :ffi-call
+             :name "_cxc_fuse_first_p_int_list"
+             :args [target-lo body-lo]
+             :emit-c-fn
+             (fn [[xs-str body-str]]
+               (str "({ _Cxc_Optional_Int64 __r = (_Cxc_Optional_Int64){0}; "
+                    "for (id _cxc_e in [(" xs-str ") elements]) { "
+                    "int64_t " user-param " = [(NSNumber *)_cxc_e "
+                    "longLongValue]; "
+                    "if (" body-str ") { "
+                    "__r = (_Cxc_Optional_Int64){.present = 1, "
+                    ".value = " user-param "}; break; "
+                    "} } __r; })"))})))
+
+      ;; `.at(0)` whose target is `.filter(p)` — the explicit chain.
+      (and (= "at" method-name)
+           (= 1 (count args))
+           (= :lit-int (get-in args [0 :value :node]))
+           (zero? (get-in args [0 :value :value]))
+           (= :call (:node (:target dot))))
+      (let [inner-call   (:target dot)
+            inner-dot    (:callee inner-call)
+            inner-method (:field inner-dot)
+            inner-args   (:args inner-call)]
+        (when (and (= "filter" inner-method)
+                   (= 1 (count inner-args))
+                   (= :lambda (get-in inner-args [0 :value :node])))
+          (let [target-ty (unwrap-tk (infer-type (:target inner-dot) ctx))
+                list-kind (when (and (map? target-ty) (:atom target-ty))
+                            (:kind (env/env-lookup ctx :atom-env
+                                                   (:atom target-ty))))
+                elem-name (when (= :list-container list-kind)
+                            (:element-type (env/env-lookup
+                                            ctx :atom-env (:atom target-ty))))]
+            (when (= "Int" elem-name)
+              (let [target-lo (lower-expr (:target inner-dot) ctx)
+                    lam       (get-in inner-args [0 :value])
+                    user-param (c-safe-id (get-in lam [:params 0 :name]))
+                    body-ctx  (-> ctx
+                                  (assoc-in [:locals (get-in lam [:params 0 :name])] :int)
+                                  (update :c-param-names
+                                          (fnil conj #{}) (get-in lam [:params 0 :name])))
+                    body-lo   (lower-expr (:body lam) body-ctx)]
+                {:node :ffi-call
+                 :name "_cxc_fuse_filter_at0_int_list"
+                 :args [target-lo body-lo]
+                 :emit-c-fn
+                 (fn [[xs-str body-str]]
+                   (str "({ _Cxc_Optional_Int64 __r = (_Cxc_Optional_Int64){0}; "
+                        "for (id _cxc_e in [(" xs-str ") elements]) { "
+                        "int64_t " user-param " = [(NSNumber *)_cxc_e "
+                        "longLongValue]; "
+                        "if (" body-str ") { "
+                        "__r = (_Cxc_Optional_Int64){.present = 1, "
+                        ".value = " user-param "}; break; "
+                        "} } __r; })"))})))))
+
+      :else nil)))
+
 (defn- try-fuse-filter-count
   "hickey-cycle-315 step 2a — chain fusion: `xs.filter(p).count()` on
    `List of Int` lowers to a single stmt-expression with an inline
@@ -3557,6 +3653,7 @@
   [call-node ctx]
   (or
    (try-fuse-filter-count call-node ctx)
+   (try-fuse-first-p-int-list call-node ctx)
    (if-let [sugar
            ;; 2026-10-01 — three list sugars that rewrite to existing
            ;; primitives (sort_by / filter + at(0)), removing the

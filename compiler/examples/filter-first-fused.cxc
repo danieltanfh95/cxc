@@ -1,0 +1,9 @@
+def main:
+    use console: Console
+    -> init
+        xs: List of Int! => [1, 2, 3, 4, 5, 6]
+    init -> running
+        let first_match: Int = xs.first(x => x > 3) ?? 0
+        let second: Int = xs.filter(x => x > 2).at(0) ?? 0
+        console.write(first_match.to_string())
+        console.write(second.to_string())

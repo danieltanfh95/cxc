@@ -1016,6 +1016,10 @@
   (testing "filter-count-fused.cxc — hickey-cycle-315 step 2a: `xs.filter(p).count()` on `List of Int` fuses into a single inline stmt-expression with `__block int64_t __cnt`, no intermediate list alloc. Lower pattern-matches the chain and emits an :ffi-call whose emit-c-fn renders `({__block int64_t __cnt = 0; for (id _cxc_e in [xs elements]) { int64_t <param> = ...; if (<body>) __cnt++; } __cnt;})`. For [1..6] with `x > 3` the count is 3."
     (expect-output "filter-count-fused" "3\n")))
 
+(deftest end-to-end-cycle-315-filter-first-fused
+  (testing "filter-first-fused.cxc — hickey-cycle-315 step 2b: `xs.first(p)` and `xs.filter(p).at(0)` on `List of Int` both fuse to a bounded single-pass fold with early exit on the first match. Returns `_Cxc_Optional_Int64` — nil envelope on no match, `{.present = 1, .value = <x>}` on hit. Previously `.first(p)` desugared to `xs.filter(p).at(0)` which allocated a filtered intermediate list. Answers the `.at()` design question: inside a chain `.at(0)` becomes a bounded fold terminator, same code path as `.first(p)`."
+    (expect-output "filter-first-fused" "4\n3\n")))
+
 (deftest end-to-end-atom-on-enter-self-field
   (testing "atom-on-enter-self-field.cxc — then: hp => max_hp reads sibling data field (unqualified → self ivar)"
     (expect-output "atom-on-enter-self-field" "30\n")))
