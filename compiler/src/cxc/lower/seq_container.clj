@@ -108,6 +108,30 @@
    :body        [{:node :raw-c
                   :text "for (id _cxc_e in _elements) { block(_cxc_e); }"}]})
 
+(defn- reduce-method-node
+  "hickey-cycle-315 — `-cxc_reduceWithxf:init:reducer:` one-pass
+   fold primitive. Iterates `_elements`; each element feeds the xf,
+   which gates / transforms / early-exits before invoking the
+   reducer step `r` via its continuation `_k`. Shared with List's
+   version (same shape, same signature) — chain fusion at lower
+   can target either container through this selector."
+  []
+  {:name        "cxc_reduceWithxf"
+   :selector    "cxc_reduceWithxf:init:reducer:"
+   :params      [{:name "xf"      :c-type "BOOL (^)(id, void (^)(id))"}
+                 {:name "init"    :c-type "id"}
+                 {:name "reducer" :c-type "id (^)(id, id)"}]
+   :return-type "id"
+   :body        [{:node :raw-c
+                  :text (str "__block id __acc = init;\n"
+                             "    for (id _cxc_e in _elements) {\n"
+                             "        BOOL _alive = xf(_cxc_e, ^(id _cxc_t) {\n"
+                             "            __acc = reducer(__acc, _cxc_t);\n"
+                             "        });\n"
+                             "        if (!_alive) break;\n"
+                             "    }\n"
+                             "    return __acc;")}]})
+
 (defn- filter-method-node
   "`-filterWithpred:` — iterate, collect matches into a fresh buf,
    wrap in a new Seq of the same T. Shares selector name with List
@@ -261,6 +285,7 @@
                          :args [{:node :name :sym "elements"}]}}]
    :methods     (cond-> [count-method-node
                          (for-each-method-node)
+                         (reduce-method-node)
                          (filter-method-node   class-name)
                          (map-method-node      class-name)
                          (flat-map-method-node class-name)

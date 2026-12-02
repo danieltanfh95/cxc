@@ -324,6 +324,33 @@
                           :return-type "void"
                           :body        [{:node :raw-c
                                          :text "for (id _cxc_e in _elements) { block(_cxc_e); }"}]}
+                         ;; hickey-cycle-315 — reduce primitive. One
+                         ;; pass over `_elements`; each element feeds
+                         ;; the xf, which gates / transforms / early-
+                         ;; exits before calling the reducer step `r`
+                         ;; via its continuation `_k`. Element storage
+                         ;; is id-uniform (NSNumber for primitives,
+                         ;; NSValue for records, pass-through for atoms
+                         ;; and String) so the primitive carries any
+                         ;; element type without per-type synth. Users
+                         ;; never call this directly at v1.0; chain
+                         ;; fusion at lower rewrites transducer-eligible
+                         ;; chains into a single call.
+                         {:name        "cxc_reduceWithxf"
+                          :selector    "cxc_reduceWithxf:init:reducer:"
+                          :params      [{:name "xf"      :c-type "BOOL (^)(id, void (^)(id))"}
+                                        {:name "init"    :c-type "id"}
+                                        {:name "reducer" :c-type "id (^)(id, id)"}]
+                          :return-type "id"
+                          :body        [{:node :raw-c
+                                         :text (str "__block id __acc = init;\n"
+                                                    "    for (id _cxc_e in _elements) {\n"
+                                                    "        BOOL _alive = xf(_cxc_e, ^(id _cxc_t) {\n"
+                                                    "            __acc = reducer(__acc, _cxc_t);\n"
+                                                    "        });\n"
+                                                    "        if (!_alive) break;\n"
+                                                    "    }\n"
+                                                    "    return __acc;")}]}
                          ;; A5 (2026-09-03) — immutable append.
                          ;; Constructs a new _Cxc_ListOfT via
                          ;; initWithelements: (which -arrayWithArray:
