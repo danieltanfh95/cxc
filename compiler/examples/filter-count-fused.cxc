@@ -1,0 +1,7 @@
+def main:
+    use console: Console
+    -> init
+        xs: List of Int! => [1, 2, 3, 4, 5, 6]
+    init -> running
+        let gt3: Int = xs.filter(x => x > 3).count()
+        console.write(gt3.to_string())

@@ -3491,6 +3491,54 @@
        :name  arg-name}
       lowered)))
 
+(defn- try-fuse-filter-count
+  "hickey-cycle-315 step 2a — chain fusion: `xs.filter(p).count()` on
+   `List of Int` lowers to a single stmt-expression with an inline
+   fused loop. No intermediate list alloc, no block dispatch overhead.
+   Matches only when the receiver is `List of Int` and the outer call
+   is zero-arg `.count()` on a one-lambda-arg `.filter()`. Returns the
+   fused `:ffi-call` emit node, or nil to fall through."
+  [call-node ctx]
+  (let [dot         (:callee call-node)
+        method-name (:field dot)]
+    (when (and (= "count" method-name)
+               (empty? (:args call-node))
+               (= :call (:node (:target dot))))
+      (let [inner-call   (:target dot)
+            inner-dot    (:callee inner-call)
+            inner-method (:field inner-dot)
+            inner-args   (:args inner-call)]
+        (when (and (= "filter" inner-method)
+                   (= 1 (count inner-args))
+                   (= :lambda (get-in inner-args [0 :value :node])))
+          (let [target-ty (unwrap-tk (infer-type (:target inner-dot) ctx))
+                list-kind (when (and (map? target-ty) (:atom target-ty))
+                            (:kind (env/env-lookup ctx :atom-env
+                                                   (:atom target-ty))))
+                elem-name (when (= :list-container list-kind)
+                            (:element-type (env/env-lookup
+                                            ctx :atom-env (:atom target-ty))))]
+            (when (= "Int" elem-name)
+              (let [target-lo   (lower-expr (:target inner-dot) ctx)
+                    lam         (get-in inner-args [0 :value])
+                    user-param  (c-safe-id (get-in lam [:params 0 :name]))
+                    body-ctx    (-> ctx
+                                    (assoc-in [:locals (get-in lam [:params 0 :name])] :int)
+                                    (update :c-param-names
+                                            (fnil conj #{}) (get-in lam [:params 0 :name])))
+                    body-lo     (lower-expr (:body lam) body-ctx)]
+                {:node :ffi-call
+                 :name "_cxc_fuse_filter_count_int_list"
+                 :args [target-lo body-lo]
+                 :emit-c-fn
+                 (fn [[xs-str body-str]]
+                   (str "({ __block int64_t __cnt = 0; "
+                        "for (id _cxc_e in [(" xs-str ") elements]) { "
+                        "int64_t " user-param " = [(NSNumber *)_cxc_e "
+                        "longLongValue]; "
+                        "if (" body-str ") __cnt++; "
+                        "} __cnt; })"))}))))))))
+
 (defn- lower-method-call
   "`target.method(args)` dispatches on target type:
    - record target → C free function call `Record_method(target, args...)`
@@ -3507,7 +3555,9 @@
    both accepted, defaults inserted where callers omit an arg, and
    dup/unknown/surplus/collision all fail at the call site."
   [call-node ctx]
-  (if-let [sugar
+  (or
+   (try-fuse-filter-count call-node ctx)
+   (if-let [sugar
            ;; 2026-10-01 — three list sugars that rewrite to existing
            ;; primitives (sort_by / filter + at(0)), removing the
            ;; sort_by(λ).at(0) ?? fallback boilerplate common in
@@ -5014,7 +5064,7 @@
               :else msg-send))
 
           :else
-          (fail-user! "method call on non-record/non-atom target" call-node))))))))))))))))))
+          (fail-user! "method call on non-record/non-atom target" call-node)))))))))))))))))))
 
 (def ^:private statement-node-kinds
   #{:expr-stmt :emit :break-stmt :continue-stmt :while-stmt

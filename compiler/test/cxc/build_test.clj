@@ -1012,6 +1012,10 @@
     (expect-output "stream-combinator-map"
                    "got-0\ngot-10\ngot-20\ndone\n")))
 
+(deftest end-to-end-cycle-315-filter-count-fused
+  (testing "filter-count-fused.cxc — hickey-cycle-315 step 2a: `xs.filter(p).count()` on `List of Int` fuses into a single inline stmt-expression with `__block int64_t __cnt`, no intermediate list alloc. Lower pattern-matches the chain and emits an :ffi-call whose emit-c-fn renders `({__block int64_t __cnt = 0; for (id _cxc_e in [xs elements]) { int64_t <param> = ...; if (<body>) __cnt++; } __cnt;})`. For [1..6] with `x > 3` the count is 3."
+    (expect-output "filter-count-fused" "3\n")))
+
 (deftest end-to-end-atom-on-enter-self-field
   (testing "atom-on-enter-self-field.cxc — then: hp => max_hp reads sibling data field (unqualified → self ivar)"
     (expect-output "atom-on-enter-self-field" "30\n")))
