@@ -3121,19 +3121,6 @@
               (if (empty? chain)
                 item
                 (do
-                  (doseq [{nm :name} chain]
-                    (when (contains? #{"filter" "map"} nm)
-                      (throw (ex-info
-                              (str "hickey-cycle-315: `." nm
-                                   "(...)` on an arm-head stream is not "
-                                   "yet implemented. `.first()` and "
-                                   "`.take(n)` are the v1.0 combinators; "
-                                   "`.filter` / `.map` require typed-"
-                                   "payload transducers and ship in a "
-                                   "follow-on cycle. See "
-                                   "docs/decisions/hickey-cycle-315-"
-                                   "stream-transducers.md for status.")
-                              {:combinator nm}))))
                   (when (= :bracket-list (:node base))
                     (throw (ex-info
                             (str "hickey-cycle-315: combinator chain on a "
@@ -3144,10 +3131,18 @@
                                  "the bracket list into explicit arms "
                                  "if you need per-source combinators.")
                             {})))
-                  (-> item
-                      (assoc-in [:receive :msg :source] base)
-                      (assoc-in [:receive :msg :combinator-chain]
-                                (vec (reverse chain)))))))))]
+                  (let [[true-source payload-fields]
+                        (if (= :msg-shape (:node base))
+                          [(:target base) (:fields base)]
+                          [base nil])
+                        item1 (assoc-in item [:receive :msg :source]
+                                        true-source)
+                        item2 (if payload-fields
+                                (assoc-in item1 [:receive :msg :payload]
+                                          payload-fields)
+                                item1)]
+                    (assoc-in item2 [:receive :msg :combinator-chain]
+                              (vec (reverse chain)))))))))]
     (update def-node :body
             (fn [body] (mapv transform-item body)))))
 

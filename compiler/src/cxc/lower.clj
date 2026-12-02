@@ -9207,14 +9207,17 @@
                               source-class (:source-class validated)
                               payload    (:payload validated)
                               param-names (mapv :name payload)]
-                          {:kind         :stream
-                           :txn          t
-                           :group-key    [:stream source-class stream-name]
-                           :selector     (stream-selector source-class stream-name param-names)
-                           :payload      payload
-                           :source-class source-class
-                           :source-field (:source-field src-info)
-                           :stream-name  stream-name})
+                          {:kind          :stream
+                           :txn           t
+                           :group-key     [:stream source-class stream-name]
+                           :selector      (stream-selector source-class stream-name param-names)
+                           :payload       payload
+                           :source-class  source-class
+                           :source-field  (:source-field src-info)
+                           :stream-name   stream-name
+                           :source-typed  (get-in (env/env-lookup
+                                                   ctx :atom-env source-class)
+                                                  [:stream-payload-index stream-name])})
 
                         :method-stream
                         ;; Layer 6 Step 1: source is `<field>.<method>(args)`.
@@ -9524,6 +9527,7 @@
                                stream-descs)]
           (mapv (fn [[[sf sn] group]]
                   (let [source-class (:source-class (first group))
+                        source-typed (:source-typed (first group))
                         all-chains (mapv #(get-in % [:txn :receive :msg
                                                      :combinator-chain])
                                          group)
@@ -9540,6 +9544,7 @@
                     {:source-field sf
                      :source-class source-class
                      :stream-name  sn
+                     :source-typed source-typed
                      :combinator-chain (first distinct-chains)}))
                 by-key))
         ;; Method-returned stream subscriptions (Layer 5c Step 8) run a
@@ -11085,25 +11090,85 @@
           ;; we're subscribed.
           sub-register-stmts
           (mapv (fn [s]
-                  (let [chain (:combinator-chain s)]
+                  (let [chain        (:combinator-chain s)
+                        source-typed (:source-typed s)
+                        payload-count (count source-typed)]
                     (if (empty? chain)
                       {:node :objc-msg
                        :recv {:node :name :sym (str "_" (:source-field s))}
                        :selector (str "cxc_addSubscriberFor_"
                                       (:stream-name s) ":")
                        :args [{:node :name :sym "self"}]}
-                      {:node :raw-xf-stream-subscribe
-                       :field       (:source-field s)
-                       :stream-name (:stream-name s)
-                       :chain
-                       (mapv (fn [entry]
-                               (assoc entry
-                                      :args
-                                      (mapv (fn [a]
-                                              (let [v (or (:value a) a)]
-                                                (lower-expr v ctx-in-init)))
-                                            (:args entry))))
-                             chain)})))
+                      (let [lowered-chain
+                            (mapv
+                             (fn [entry]
+                               (let [nm (:name entry)]
+                                 (cond
+                                   ;; .first / .take — args lower against
+                                   ;; init ctx (take(n) evaluates n at
+                                   ;; subscribe time).
+                                   (contains? #{"first" "take"} nm)
+                                   (assoc entry :args
+                                          (mapv (fn [a]
+                                                  (lower-expr (or (:value a) a)
+                                                              ctx-in-init))
+                                                (:args entry)))
+
+                                   ;; .filter / .map — one lambda arg.
+                                   ;; Lambda body lowers against ctx
+                                   ;; extended with the param bound to
+                                   ;; the stream's single payload type.
+                                   (contains? #{"filter" "map"} nm)
+                                   (do
+                                     (when (not= 1 payload-count)
+                                       (fail-user!
+                                        (str "hickey-cycle-315: `." nm
+                                             "(...)` on `" (:source-field s)
+                                             "." (:stream-name s)
+                                             "` requires exactly one "
+                                             "non-sender payload arg; "
+                                             "this stream has "
+                                             payload-count
+                                             ". Multi-arg payload "
+                                             "transducers are a follow-"
+                                             "on cycle.")
+                                        s))
+                                     (let [lam (or (:value (first (:args entry)))
+                                                   (first (:args entry)))
+                                           _ (when-not (= :lambda (:node lam))
+                                               (fail-user!
+                                                (str "hickey-cycle-315: `."
+                                                     nm "(...)` expects a "
+                                                     "lambda `x => <expr>`, "
+                                                     "got " (:node lam))
+                                                lam))
+                                           param-name (get-in lam [:params 0 :name])
+                                           payload-arg (first source-typed)
+                                           tk         (:type-kw payload-arg)
+                                           c-type     (:c-type payload-arg)
+                                           body-ctx   (assoc-in ctx-in-init
+                                                                [:locals param-name] tk)
+                                           body-lo    (lower-expr (:body lam)
+                                                                  body-ctx)]
+                                       (assoc entry
+                                              :lambda-param    (c-safe-id param-name)
+                                              :lambda-body     body-lo
+                                              :payload-c-type  c-type
+                                              :payload-name    (c-safe-id (:name payload-arg)))))
+
+                                   :else
+                                   (fail-user!
+                                    (str "hickey-cycle-315: unknown "
+                                         "combinator `." nm "(...)`")
+                                    entry))))
+                             chain)]
+                        {:node :raw-xf-stream-subscribe
+                         :field       (:source-field s)
+                         :stream-name (:stream-name s)
+                         :payload-c-types (mapv :c-type source-typed)
+                         :payload-names   (mapv (comp c-safe-id :name)
+                                                source-typed)
+                         :chain       lowered-chain}))))
                 stream-subs)
           ;; Layer 5c Step 8: method-returned stream subscription.
           ;; Call the method to get a CxcStream, then -cxc_addSubscriber:.

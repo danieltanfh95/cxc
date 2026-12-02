@@ -103,33 +103,57 @@ subscription records
 
 ## Scope cut
 
-v1.0 ships two combinators via the transducer abstraction:
+v1.0 ships four combinators via the transducer abstraction:
 
 ```
 .first()      arity 1    stop after first event
 .take(n)      arity n    stop after n events
+.filter(p)    gate       predicate on payload
+.map(f)       transform  rewrite payload
 ```
 
-`.filter(p)` and `.map(f)` parse-accept but lower rejects with a
-pointer to this doc. Reason: both need the transducer to inspect or
-rewrite the payload, which requires a typed-payload transducer. The
-current `_CxcXf` is a gate (`BOOL (^)(id event, void (^k)(id))`)
-with `event` passed as `self` for first/take. Filter needs the real
-payload bound to an `id`, map needs a mutable override of the
-dispatch args. Both shapes land in the follow-on cycle alongside
-scalar-payload boxing.
+Payload constraint at v1.0: `.filter` and `.map` require the stream
+to carry exactly one non-sender payload arg (streams declared like
+`:> value(v: n)` with a single typed arg). Sender-only streams
+accept `.first` and `.take` but reject `.filter` / `.map` at lower
+with a diagnostic naming the stream and arg count. Multi-arg payload
+transducers are a follow-on cycle: the typed block signature
+generalises, but the one-param lambda surface at `.filter(x => ...)`
+would need to grow to multi-param destructure first.
 
-Deferred at v1.0 (parse-accept + lower-reject, or straight parse-reject):
+Nullability constraint at v1.0: the subscriber-declared payload type
+must match the source-side emit precisely. If the source emits a
+nullable scalar, the subscriber must receive it nullable; the
+compiler synthesises two `cxc_stream_<name>_from_<Src>` methods
+otherwise and clang rejects the multi-method mismatch. `.filter` /
+`.map` on scalars compose cleanly when both sides use `T!` (so the
+param is `int64_t`, not `_Cxc_Optional_Int64`).
+
+### Transducer signature (per-stream)
 
 ```
-.filter(p)   .map(f)
-.skip(n)     .last         .take_until(sig)
-.debounce(ms) .throttle(ms) .buffer(n)
-.distinct    .flat_map     .scan(seed, f)
+BOOL (^)(id sender, <c-type> <name>, void (^k)(id, <c-type>))
 ```
 
-The two at v1.0 land the transducer abstraction. The deferred set
-each gets its own combinator-block generator in its own cycle.
+Return YES to keep the subscription alive, NO to retire it. `_k` is
+the continuation: call it to forward dispatch (optionally with a
+rewritten payload via `.map`). Storage is `id`-opaque in a
+per-stream `NSMapTable`; the fanout casts to the typed block type
+when reading. Compose (`.filter.first`, `.map.filter.take`) is
+assembled at emit time — each pair fuses into a stmt-expr composed
+block whose `_k` wires into the inner xf; there is no runtime
+compose dispatch for chains that know their shape at compile time.
+
+### Deferred (next cycle)
+
+```
+.skip(n)        .last           .take_until(sig)
+.debounce(ms)   .throttle(ms)   .buffer(n)
+.distinct       .flat_map       .scan(seed, f)
+```
+
+Multi-arg-payload `.filter` and `.map` also wait on a lambda multi-
+param surface.
 
 ## Interaction with other cycle-315 moves
 

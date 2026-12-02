@@ -1188,49 +1188,130 @@
     ;; threads them with `_cxc_xf_compose`. For single-combinator chains
     ;; the compose helper is skipped and the single block is passed
     ;; directly.
-    (let [field       (:field node)
-          stream-name (:stream-name node)
-          chain       (:chain node)
+    (let [field           (:field node)
+          stream-name     (:stream-name node)
+          chain           (:chain node)
+          payload-c-types (:payload-c-types node)
+          payload-names   (:payload-names node)
+          ;; Per-stream block signature. Sender is always id; each
+          ;; payload arg carries its c-type. Continuation `_k`
+          ;; reaches the next stage with (possibly rewritten) values.
+          params-str
+          (if (empty? payload-c-types)
+            "id _s"
+            (str "id _s"
+                 (apply str (map (fn [ct nm] (str ", " ct " " nm))
+                                 payload-c-types payload-names))))
+          k-param-types-str
+          (if (empty? payload-c-types)
+            "id"
+            (str "id"
+                 (apply str (map #(str ", " %) payload-c-types))))
+          k-forward-args
+          (if (empty? payload-c-types)
+            "_s"
+            (str "_s, " (str/join ", " payload-names)))
+          ;; For map-rewrite: the continuation gets the mapped value
+          ;; as its single payload slot. (Scope guard in lower keeps
+          ;; this at exactly one non-sender payload arg.)
+          map-rewrite-forward
+          (fn [mapped-local] (str "_s, " mapped-local))
           combinator-block
           (fn [entry]
             (case (:name entry)
               "first"
               (str "({\n"
                    "    __block BOOL __cxc_fired_first = NO;\n"
-                   "    (_CxcXf)^BOOL(id _evt, void (^_k)(id)) {\n"
+                   "    ^BOOL(" params-str
+                   ", void (^_k)(" k-param-types-str ")) {\n"
                    "        if (__cxc_fired_first) return NO;\n"
                    "        __cxc_fired_first = YES;\n"
-                   "        _k(_evt);\n"
+                   "        _k(" k-forward-args ");\n"
                    "        return NO;\n"
                    "    };\n"
                    "})")
               "take"
-              (let [n-arg  (first (:args entry))
-                    n-text (emit-expr n-arg)]
+              (let [n-text (emit-expr (first (:args entry)))]
                 (str "({\n"
                      "    __block int64_t __cxc_take_left = (int64_t)("
                      n-text ");\n"
-                     "    (_CxcXf)^BOOL(id _evt, void (^_k)(id)) {\n"
+                     "    ^BOOL(" params-str
+                     ", void (^_k)(" k-param-types-str ")) {\n"
                      "        if (__cxc_take_left <= 0) return NO;\n"
                      "        __cxc_take_left--;\n"
-                     "        _k(_evt);\n"
+                     "        _k(" k-forward-args ");\n"
                      "        return __cxc_take_left > 0;\n"
                      "    };\n"
                      "})"))
+              "filter"
+              (let [param  (:lambda-param entry)
+                    pl-nm  (:payload-name entry)
+                    pl-ct  (:payload-c-type entry)
+                    body   (emit-expr (:lambda-body entry))]
+                (str "(^BOOL(" params-str
+                     ", void (^_k)(" k-param-types-str ")) {\n"
+                     "    " pl-ct " " param " = " pl-nm ";\n"
+                     "    BOOL __cxc_keep = (" body ");\n"
+                     "    if (!__cxc_keep) return YES;\n"
+                     "    _k(" k-forward-args ");\n"
+                     "    return YES;\n"
+                     "})"))
+              "map"
+              (let [param  (:lambda-param entry)
+                    pl-nm  (:payload-name entry)
+                    pl-ct  (:payload-c-type entry)
+                    body   (emit-expr (:lambda-body entry))]
+                (str "(^BOOL(" params-str
+                     ", void (^_k)(" k-param-types-str ")) {\n"
+                     "    " pl-ct " " param " = " pl-nm ";\n"
+                     "    " pl-ct " __cxc_mapped = (" body ");\n"
+                     "    _k(" (map-rewrite-forward "__cxc_mapped") ");\n"
+                     "    return YES;\n"
+                     "})"))
               (throw (ex-info
-                      (str "hickey-cycle-315 emit: combinator `"
-                           (:name entry) "` is parse-accepted but not "
-                           "yet emittable — only `first` and `take` "
-                           "land in this cycle.")
+                      (str "hickey-cycle-315 emit: unknown combinator `"
+                           (:name entry) "`")
                       {:combinator (:name entry)}))))
           xf-expr
           (if (= 1 (count chain))
             (combinator-block (first chain))
-            (reduce (fn [acc entry]
-                      (str "_cxc_xf_compose(" (combinator-block entry)
-                           ", " acc ")"))
-                    (combinator-block (last chain))
-                    (reverse (butlast chain))))]
+            ;; General compose: fold right-to-left using
+            ;; `_cxc_xf_compose_fused` inline. To keep the emit simple
+            ;; while still correct, we materialize a single composed
+            ;; block via nested invocation: outer(payload, ^{ inner(payload, final_k) }).
+            ;; Each successive wrap creates a fresh outer block whose
+            ;; _k dispatches into the next xf with the user-forwarded
+            ;; args. Implementation below assembles this bottom-up.
+            (let [reversed (reverse chain)
+                  seed     (combinator-block (first reversed))]
+              (reduce
+               (fn [inner-expr outer-entry]
+                 (let [outer (combinator-block outer-entry)]
+                   ;; Wrap the outer block so its _k is wired to call
+                   ;; `inner` with the user payload. Uses a dedicated
+                   ;; stmt-expression that returns a composed block.
+                   (str "({\n"
+                        "    __block BOOL (^__cxc_inner)(" params-str
+                        ", " "void (^)(" k-param-types-str ")) = "
+                        inner-expr ";\n"
+                        "    __block BOOL (^__cxc_outer)(" params-str
+                        ", " "void (^)(" k-param-types-str ")) = "
+                        outer ";\n"
+                        "    (BOOL (^)(" params-str ", void (^)("
+                        k-param-types-str ")))\n"
+                        "    ^BOOL(" params-str
+                        ", void (^_final_k)(" k-param-types-str ")) {\n"
+                        "        __block BOOL _inner_alive = YES;\n"
+                        "        BOOL _outer_alive = __cxc_outer("
+                        k-forward-args ", ^(" params-str ") {\n"
+                        "            _inner_alive = __cxc_inner("
+                        k-forward-args ", _final_k);\n"
+                        "        });\n"
+                        "        return _outer_alive && _inner_alive;\n"
+                        "    };\n"
+                        "})")))
+               seed
+               (rest reversed))))]
       (str "[_" field " cxc_addSubscriberFor_" stream-name
            ":self withXf:" xf-expr "];"))
     :raw-stream-subscribe
@@ -1817,33 +1898,87 @@
     ;; hickey-cycle-315 — events route through the subscriber's
     ;; transducer (if any) before dispatch. The transducer block
     ;; returns NO to signal end-of-subscription; we defer removal to
-    ;; after the enumeration to avoid mutation during iteration.
-    (let [ivar    (:ivar node)
-          xf-ivar (:xf-ivar node)
-          sel     (:selector node)
-          keys    (:arg-names node)
-          ;; Layer 5b Step 6b: the fanout site injects the SOURCE as
-          ;; the value for the leading `sender:` arg. Arg-name "sender"
-          ;; is a marker; at emit we substitute `self` (the source atom
-          ;; itself). Every other key names a param of the enclosing
-          ;; emit-method and carries through as a plain identifier.
+    ;; after the enumeration to avoid mutation during iteration. For
+    ;; streams with a typed payload arg, the transducer signature is
+    ;; `BOOL (^)(id sender, <c-type> <name>, void (^)(id, <c-type>))`
+    ;; and `.map(f)` may rewrite the payload via the continuation.
+    (let [ivar           (:ivar node)
+          xf-ivar        (:xf-ivar node)
+          sel            (:selector node)
+          keys           (:arg-names node)
+          payload-c-types (:payload-c-types node)
+          payload-names   (:payload-names node)
           arg-value (fn [k] (if (= "sender" k) "self" k))
-          send-expr (objc-send-str "sub" sel keys arg-value)
-          dispatch-stmt (str "cxc_send_async(sub, \""
-                             (escape-c-string sel)
-                             "\", ^{ " send-expr "; });")]
+          ;; Direct dispatch (no xf): same send call as always, args
+          ;; read straight from the method-param locals.
+          send-expr-direct (objc-send-str "sub" sel keys arg-value)
+          dispatch-direct  (str "cxc_send_async(sub, \""
+                                (escape-c-string sel)
+                                "\", ^{ " send-expr-direct "; });")
+          ;; Typed-xf dispatch: build `_dispatch` as a block that
+          ;; captures `sub` + the (possibly rewritten) payload, and
+          ;; have the transducer call it via its `_k` continuation.
+          xf-signature-cast
+          (if (empty? payload-c-types)
+            "BOOL (^)(id, void (^)(id))"
+            (str "BOOL (^)(id"
+                 (apply str (map #(str ", " %) payload-c-types))
+                 ", void (^)(id"
+                 (apply str (map #(str ", " %) payload-c-types))
+                 "))"))
+          xf-decl-for-name
+          (fn [nm]
+            (if (empty? payload-c-types)
+              (str "BOOL (^" nm ")(id, void (^)(id))")
+              (str "BOOL (^" nm ")(id"
+                   (apply str (map #(str ", " %) payload-c-types))
+                   ", void (^)(id"
+                   (apply str (map #(str ", " %) payload-c-types))
+                   "))")))
+          dispatch-params
+          (if (empty? payload-c-types)
+            "id _s"
+            (str "id _s"
+                 (apply str (map-indexed (fn [i ct]
+                                           (str ", " ct " _p" i))
+                                         payload-c-types))))
+          ;; dispatch block's body reads _s + _p0 .. _pn into the
+          ;; existing stream-selector call, substituting _s for sender
+          ;; and _pi for each payload name.
+          dispatch-arg-value
+          (fn [k]
+            (cond
+              (= "sender" k) "_s"
+              :else
+              (let [idx (.indexOf ^java.util.List payload-names k)]
+                (if (neg? idx) k (str "_p" idx)))))
+          send-expr-dispatch (objc-send-str "sub" sel keys dispatch-arg-value)
+          dispatch-block-body (str "cxc_send_async(sub, \""
+                                   (escape-c-string sel)
+                                   "\", ^{ " send-expr-dispatch "; });")
+          xf-call-args
+          (if (empty? payload-c-types)
+            "self, _dispatch"
+            (str "self, "
+                 (str/join ", " payload-names)
+                 ", _dispatch"))]
       (if xf-ivar
         (str "NSMutableArray *_dead = nil;\n"
              "for (id sub in " ivar ") {\n"
-             "    _CxcXf xf = [" xf-ivar " objectForKey:sub];\n"
-             "    if (xf == nil) {\n"
-             "        " dispatch-stmt "\n"
+             "    id _xf_id = [" xf-ivar " objectForKey:sub];\n"
+             "    if (_xf_id == nil) {\n"
+             "        " dispatch-direct "\n"
              "    } else {\n"
-             "        BOOL alive = xf((id)self, ^(id _evt) {\n"
-             "            (void)_evt;\n"
-             "            " dispatch-stmt "\n"
-             "        });\n"
-             "        if (!alive) {\n"
+             "        void (^_dispatch)(" (if (empty? payload-c-types)
+                                             "id"
+                                             (str "id"
+                                                  (apply str (map #(str ", " %) payload-c-types))))
+                                       ") = ^(" dispatch-params ") {\n"
+             "            " dispatch-block-body "\n"
+             "        };\n"
+             "        " (xf-decl-for-name "_xf") " = (" xf-signature-cast ")_xf_id;\n"
+             "        BOOL _alive = _xf(" xf-call-args ");\n"
+             "        if (!_alive) {\n"
              "            if (_dead == nil) _dead = [NSMutableArray array];\n"
              "            [_dead addObject:sub];\n"
              "        }\n"
@@ -1856,7 +1991,7 @@
              "    }\n"
              "}")
         (str "for (id sub in " ivar ") {\n"
-             "    " dispatch-stmt "\n"
+             "    " dispatch-direct "\n"
              "}")))
     :stream-add-sub
     ;; Per-stream `-cxc_addSubscriberFor_<name>:` body. Direct

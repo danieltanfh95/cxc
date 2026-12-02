@@ -1,0 +1,31 @@
+def Source(limit: Int!):
+    use console: Console
+    n: Int!
+
+    -> ticking
+        n => 0
+        self :> tick
+
+    ticking <: tick -> ticking
+        |: n < limit
+        n => n + 1
+        self :> tick
+        :> value(v: n)
+
+    ticking <: tick -> end
+        |: n == limit
+        :> done_all
+
+def main:
+    use console: Console
+    src: Source
+
+    -> init
+        src => Source(limit: 3)
+    init -> running
+
+    running <: src.value(v: Int!).map(x => x * 10) -> running
+        console.write("got-" + v.to_string())
+
+    running <: src.done_all -> end
+        console.write("done")

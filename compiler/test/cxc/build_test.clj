@@ -1002,6 +1002,16 @@
     (expect-output "stream-combinator-take"
                    "saw-0\nsaw-1\nsaw-2\nfinal-seen-3\n")))
 
+(deftest end-to-end-cycle-315-stream-combinator-filter
+  (testing "stream-combinator-filter.cxc — hickey-cycle-315: `.filter(p)` at arm-head. Per-stream typed transducer signature `BOOL (^)(id sender, <c-type> <name>, void (^)(id, <c-type>))` makes payload accessible to the predicate. Lambda body lowers against ctx extended with the payload binding. Source emits `:> value(v: n)` for n = 0..5; main's `.filter(x => x > 3)` arm receives only v=4 and v=5."
+    (expect-output "stream-combinator-filter"
+                   "got-4\ngot-5\nfinal-2\n")))
+
+(deftest end-to-end-cycle-315-stream-combinator-map
+  (testing "stream-combinator-map.cxc — hickey-cycle-315: `.map(f)` at arm-head. Transducer's continuation accepts a rewritten payload; the lambda body computes the new value and the fanout's dispatch block forwards the mapped value to the subscriber. Source emits v=0..2; main's `.map(x => x * 10)` arm receives 0, 10, 20."
+    (expect-output "stream-combinator-map"
+                   "got-0\ngot-10\ngot-20\ndone\n")))
+
 (deftest end-to-end-atom-on-enter-self-field
   (testing "atom-on-enter-self-field.cxc — then: hp => max_hp reads sibling data field (unqualified → self ivar)"
     (expect-output "atom-on-enter-self-field" "30\n")))

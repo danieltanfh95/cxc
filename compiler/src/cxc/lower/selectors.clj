@@ -132,13 +132,18 @@
                      ;; through the per-subscriber transducer (if any)
                      ;; stored in `_stream_transducers_<nm>`. Subscribers
                      ;; without a transducer dispatch directly as before.
-                     :body        [{:node          :stream-fanout
-                                    :ivar          (stream-subscribers-ivar-name nm)
-                                    :xf-ivar       (stream-transducers-ivar-name nm)
-                                    :selector      (stream-selector source-class nm keys)
-                                    :arg-names     (into ["sender"] (map c-safe-id keys))
-                                    :arg-c-types   (into ["id"] c-types)
-                                    :prepend-self? true}]}))
+                     ;; `:payload-c-types` carries the non-sender payload
+                     ;; c-types so emit can build the typed xf signature
+                     ;; (block storage is id-opaque; cast on read).
+                     :body        [{:node             :stream-fanout
+                                    :ivar             (stream-subscribers-ivar-name nm)
+                                    :xf-ivar          (stream-transducers-ivar-name nm)
+                                    :selector         (stream-selector source-class nm keys)
+                                    :arg-names        (into ["sender"] (map c-safe-id keys))
+                                    :arg-c-types      (into ["id"] c-types)
+                                    :payload-c-types  c-types
+                                    :payload-names    (mapv c-safe-id keys)
+                                    :prepend-self?    true}]}))
                 stream-order)
           ;; Layer 4b: nullable-slot dynamic subscription. When a slot
           ;; is reassigned, the setter unsubs from the old source. Sends
@@ -163,8 +168,11 @@
                   {:node        :objc-method
                    :selector    (per-stream-with-xf-selector nm)
                    :return-type "void"
+                   ;; xf param stays id-typed so the one subscribe
+                   ;; method can accept any payload-shape transducer;
+                   ;; the fanout casts on read.
                    :params      [{:name "sub" :c-type "id"}
-                                 {:name "xf"  :c-type "_CxcXf"}]
+                                 {:name "xf"  :c-type "id"}]
                    :body        [{:node   :stream-add-sub-with-xf
                                   :ivar   (stream-subscribers-ivar-name nm)
                                   :xf-ivar (stream-transducers-ivar-name nm)}]})
