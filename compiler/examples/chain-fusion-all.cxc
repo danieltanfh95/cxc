@@ -1,0 +1,36 @@
+def main:
+    use console: Console
+    -> init
+        xs: List of Int! => [1, 2, 3, 4, 5, 6]
+    init -> running
+        # terminals-only
+        console.write(xs.count().to_string())
+        console.write(xs.sum().to_string())
+
+        # filter + each supported terminal
+        console.write(xs.filter(x => x > 3).count().to_string())
+        console.write(xs.filter(x => x > 3).sum().to_string())
+        console.write((xs.first(x => x > 3) ?? 0).to_string())
+        console.write((xs.filter(x => x > 3).at(0) ?? 0).to_string())
+
+        # map
+        console.write(xs.map(x => x * 2).sum().to_string())
+
+        # filter + map
+        console.write(xs.filter(x => x > 2).map(x => x * 10).sum().to_string())
+
+        # take / drop
+        console.write(xs.take(3).sum().to_string())
+        console.write(xs.drop(2).sum().to_string())
+
+        # any / all
+        let has_big: Bool = xs.any(x => x > 5)
+        let all_pos: Bool = xs.all(x => x > 0)
+        console.write(has_big.to_string())
+        console.write(all_pos.to_string())
+
+        # fold terminal with a filter middle
+        console.write(xs.filter(x => x > 0).fold(0, (acc, e) => acc + e * e).to_string())
+
+        # for_each
+        xs.filter(x => x > 4).for_each(v => console.write("gt4-" + v.to_string()))
