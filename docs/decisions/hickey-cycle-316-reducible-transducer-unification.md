@@ -264,25 +264,22 @@ No compiler change in this phase. Doc-only. Enables the following phases to cite
 
 ### Phase B — user-visible Transducer type + container ops
 
-Doc location. `cxc.lower.transducer` new ns.
+Landed state (2026-12-03).
 
-Surface.
-- `Transducer of T` as a nominal type (generic wrapper).
-- `Transducer.filter(p)` / `.map(f)` / `.take(n)` / `.drop(n)` constructors.
-- `.compose(other)` method.
-- `.transduce(xf)` on List + Seq.
+**B1 (committed caf6014).** Parser accepts leading-dot at expression start; `peel-middles` accepts `:transducer-start` root and splices `.transduce(xf)` with a literal leading-dot xf into the outer middle vec. Inline `xs.transduce(.filter(p).map(f)).count()` fuses identically to the direct chain.
 
-Lowering.
-- Transducer-of-literal-chain values constant-fold at lower time into the step-2c/2d middle-descriptor vec.
-- `.transduce(xf).count()` etc. reuses the existing fused-chain-c path via the already-landed machinery.
+**B2 (committed in follow-on).** `let xf = <leading-dot-chain>` binds xf as a compile-time alias (ctx `:transducer-lets`, no C decl). `peel-middles` resolves bare-ident xf arguments against the registry. Annotation-free form only, `let xf: Transducer of Int = ...` deferred.
 
-Non-goals.
-- No stream integration.
-- No queue integration.
-- No user-defined transducers.
-- No cross-type map.
+**B3 (committed in follow-on).** `.compose(other)` on any static Transducer value compile-time concatenates the two middle vecs. Resolution factored into `expr->xf-middles` covering leading-dot, let-bound-ident, and `.compose` uniformly.
 
-Tests. Mirror chain-fusion-all.cxc / widen / record with a `Transducer.xxx` variant.
+**B4 (deferred post-v1.0).** Runtime Transducer record representation for dynamic cases (fields, method params, conditional construction). Static-only covers the v1.0 common authoring surface.
+
+Non-goals at v1.0.
+- No stream integration (Phase E).
+- No queue integration (Phase C).
+- No user-defined transducers (Phase F).
+- No cross-type map inside Transducer values.
+- No `Transducer of T` type annotation on let (post-v1.0).
 
 ### Phase C — mailbox as named Reducible
 

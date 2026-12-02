@@ -3555,70 +3555,110 @@
 (def ^:private transducer-terminals
   #{"count" "sum" "first" "at" "for_each" "fold" "any" "all"})
 
+(declare expr->xf-middles)
+
 (defn- peel-middles
   "Walk an AST starting from `node`; collect every transducer-eligible
    middle call into a vector and return [base middles] where `base` is
    the deepest non-middle AST.
 
    hickey-cycle-316 (2026-12-03) — also peels `.transduce(xf)` calls
-   whose xf argument is a literal leading-dot chain, splicing the xf's
-   middles into the outer chain. Enables `xs.transduce(.filter(p).map(f))
-   .count()` to fuse identically to `xs.filter(p).map(f).count()`.
-   A leading-dot chain by itself peels down to a `:transducer-start`
-   base with the chain's middles accumulated. Non-literal `xf` (named
-   let-binding) is deferred to B2."
-  [node]
-  (loop [cur node, acc []]
-    (cond
-      ;; hickey-cycle-316 — leading-dot root; stop, acc is the
-      ;; transducer's middles.
-      (= :transducer-start (:node cur))
-      [cur acc]
+   whose xf argument resolves to a static Transducer value. Resolution
+   via `expr->xf-middles` which recognizes leading-dot literal chains,
+   let-bound names (B2 transducer-lets), and `.compose` compositions
+   (B3). Enables `xs.transduce(xf).count()` to fuse identically to the
+   direct chain across all three Transducer construction forms. The
+   `ctx` argument is optional (nil-safe) for callers that peel in
+   contexts without a lower-time ctx."
+  ([node] (peel-middles node nil))
+  ([node ctx]
+   (loop [cur node, acc []]
+     (cond
+       ;; hickey-cycle-316 — leading-dot root; stop, acc is the
+       ;; transducer's middles.
+       (= :transducer-start (:node cur))
+       [cur acc]
 
-      ;; middle on a dot-call
-      (and (= :call (:node cur))
-           (= :dot (:node (:callee cur)))
-           (contains? transducer-middles (:field (:callee cur))))
-      (let [field   (:field (:callee cur))
-            args    (:args cur)
-            middle  (case field
-                      "filter"
-                      (let [lam (get-in args [0 :value])]
-                        (when (= :lambda (:node lam))
-                          {:kind :filter
-                           :param (get-in lam [:params 0 :name])
-                           :body (:body lam)}))
-                      "map"
-                      (let [lam (get-in args [0 :value])]
-                        (when (= :lambda (:node lam))
-                          {:kind :map
-                           :param (get-in lam [:params 0 :name])
-                           :body (:body lam)}))
-                      "take"
-                      {:kind :take :n (get-in args [0 :value])}
-                      "drop"
-                      {:kind :drop :n (get-in args [0 :value])})]
-        (if middle
-          (recur (:target (:callee cur))
-                 (into [middle] acc))
-          [cur acc]))
+       ;; middle on a dot-call
+       (and (= :call (:node cur))
+            (= :dot (:node (:callee cur)))
+            (contains? transducer-middles (:field (:callee cur))))
+       (let [field   (:field (:callee cur))
+             args    (:args cur)
+             middle  (case field
+                       "filter"
+                       (let [lam (get-in args [0 :value])]
+                         (when (= :lambda (:node lam))
+                           {:kind :filter
+                            :param (get-in lam [:params 0 :name])
+                            :body (:body lam)}))
+                       "map"
+                       (let [lam (get-in args [0 :value])]
+                         (when (= :lambda (:node lam))
+                           {:kind :map
+                            :param (get-in lam [:params 0 :name])
+                            :body (:body lam)}))
+                       "take"
+                       {:kind :take :n (get-in args [0 :value])}
+                       "drop"
+                       {:kind :drop :n (get-in args [0 :value])})]
+         (if middle
+           (recur (:target (:callee cur))
+                  (into [middle] acc))
+           [cur acc]))
 
-      ;; hickey-cycle-316 — .transduce(xf) with literal leading-dot
-      ;; xf. Peel xf's middles, splice before the current acc, recurse
-      ;; on the receiver.
-      (and (= :call (:node cur))
-           (= :dot (:node (:callee cur)))
-           (= "transduce" (:field (:callee cur)))
-           (= 1 (count (:args cur))))
-      (let [xf-arg      (get-in cur [:args 0 :value])
-            [xf-base xf-middles] (peel-middles xf-arg)]
-        (if (= :transducer-start (:node xf-base))
-          (recur (:target (:callee cur))
-                 (into (vec xf-middles) acc))
-          [cur acc]))
+       ;; hickey-cycle-316 — .transduce(xf) where xf resolves to a
+       ;; static Transducer value. Splice xf's middles into acc and
+       ;; recurse on the receiver.
+       (and (= :call (:node cur))
+            (= :dot (:node (:callee cur)))
+            (= "transduce" (:field (:callee cur)))
+            (= 1 (count (:args cur))))
+       (let [xf-arg     (get-in cur [:args 0 :value])
+             xf-middles (expr->xf-middles xf-arg ctx)]
+         (if xf-middles
+           (recur (:target (:callee cur))
+                  (into (vec xf-middles) acc))
+           [cur acc]))
 
-      :else
-      [cur acc])))
+       :else
+       [cur acc]))))
+
+(defn- expr->xf-middles
+  "Convert a Transducer-valued expression to its middle-descriptor
+   vec, or nil if the expression isn't a recognisable static
+   Transducer form. Three cases.
+
+   1. Leading-dot literal chain — peel directly via `peel-middles`.
+   2. Let-bound name (B2) — look up in ctx `:transducer-lets`.
+   3. `.compose(other)` chain (B3) — concatenate the recursive peel
+      of the target (left side) and the arg (right side).
+
+   Used by both `peel-middles` (to resolve `.transduce(xf)` args) and
+   `lower-let-stmt` (to detect transducer-lets at binding time)."
+  [node ctx]
+  (or
+   ;; 1. Leading-dot literal chain.
+   (let [[base middles] (peel-middles node ctx)]
+     (when (and (= :transducer-start (:node base))
+                (seq middles))
+       middles))
+
+   ;; 2. Named transducer-let.
+   (when (and ctx (= :ident (:node node)))
+     (get-in ctx [:transducer-lets (:name node)]))
+
+   ;; 3. .compose(other) — concatenate both sides.
+   (when (and (= :call (:node node))
+              (= :dot (:node (:callee node)))
+              (= "compose" (:field (:callee node)))
+              (= 1 (count (:args node))))
+     (let [target      (:target (:callee node))
+           other       (get-in node [:args 0 :value])
+           target-mids (expr->xf-middles target ctx)
+           other-mids  (expr->xf-middles other ctx)]
+       (when (and target-mids other-mids)
+         (into (vec target-mids) other-mids))))))
 
 (defn- classify-terminal
   "Given the outer call-node, return a terminal descriptor or nil."
@@ -3943,7 +3983,7 @@
   [call-node ctx]
   (when-let [terminal (classify-terminal call-node)]
     (let [chain-src        (:target (:callee call-node))
-          [base middles]   (peel-middles chain-src)
+          [base middles]   (peel-middles chain-src ctx)
           receiver-info    (container-receiver base ctx)
           elem-info        (:elem-info receiver-info)
           elem-tk          (:tk elem-info)
@@ -8491,6 +8531,8 @@
 
     (fail-nyi! (str "statement " (:node node)) node)))
 
+(declare lower-let-stmt-non-transducer)
+
 (defn- lower-let-stmt
   "F18 L1 — lower a `let <name> [: <type>] = <expr>` statement into a
    C `:var-decl`. If a type annotation is present, use it authoritatively
@@ -8503,7 +8545,29 @@
    of `:var-decl`: an uninitialized declaration plus `@try/@catch` that
    assigns the binding from either the successful RHS or the matching
    arm's body-terminal expression. Reuses `lower-or-arms` for the arm
-   dispatch shape (same as `:sync-send-with-recovery`)."
+   dispatch shape (same as `:sync-send-with-recovery`).
+
+   hickey-cycle-316 Phase B2 (2026-12-03) — transducer-let detection.
+   `let xf = <leading-dot-chain>` binds xf as a compile-time alias
+   whose middle-descriptor vec sits in ctx `:transducer-lets`; a
+   later `xs.transduce(xf).count()` resolves xf via `peel-middles`
+   and fuses as if the chain were written inline. No C declaration
+   is emitted — returns `[nil ctx']` and `lower-body-stmts` elides
+   the nil entry. Type annotations (`let xf: Transducer of Int =
+   ...`) are post-v1.0; B2 requires the annotation-free form."
+  [node ctx]
+  (if-let [xf-middles (and (nil? (:type node))
+                           (expr->xf-middles (:expr node) ctx))]
+    [nil (update ctx :transducer-lets
+                 (fnil assoc {})
+                 (:name node)
+                 xf-middles)]
+    (lower-let-stmt-non-transducer node ctx)))
+
+(defn- lower-let-stmt-non-transducer
+  "Non-transducer path for `let` lowering. Split off from `lower-let-
+   stmt` so the B2 transducer-let fast path returns before the var-
+   decl emission work."
   [node ctx]
   (let [;; hickey-cycle-310 Phase 1 — warn when a `let` deliberately
         ;; shadows a self-field or observation. Non-fatal: the let
@@ -8697,14 +8761,19 @@
    so `let` is uniformly available anywhere a statement is.
 
    `:alias-stmt` uses the same threading path — the alias name binds
-   in ctx and later statements resolve it."
+   in ctx and later statements resolve it.
+
+   hickey-cycle-316 Phase B2 (2026-12-03) — a transducer-let (`let xf
+   = <leading-dot-chain>`) returns `[nil ctx']` from lower-let-stmt,
+   the `:let-stmt` branch now skips the nil entry so the C-level
+   statement list stays well-formed."
   [stmts ctx]
   (first
    (reduce (fn [[acc c] node]
              (case (:node node)
                :let-stmt
                (let [[decl c'] (lower-let-stmt node c)]
-                 [(conj acc decl) c'])
+                 [(cond-> acc decl (conj decl)) c'])
                :alias-stmt
                (let [[decl c'] (lower-alias-stmt node c)]
                  [(cond-> acc decl (conj decl)) c'])

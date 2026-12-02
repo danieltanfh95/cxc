@@ -19,3 +19,17 @@ def main:
         console.write(xs.transduce(.filter(x => x > 2).drop(2).take(3)).sum().to_string())
         # for_each terminal
         xs.transduce(.filter(x => x > 7)).for_each(e => console.write("e-" + e.to_string()))
+
+        # let-bound transducer, reused across two sources
+        let xf = .filter(x => x > 3).map(x => x * 10)
+        console.write(xs.transduce(xf).sum().to_string())
+
+        # .compose from let-bound parts
+        let p = .filter(x => x > 3)
+        let m = .map(x => x * 10)
+        let t = .take(2)
+        let xf2 = p.compose(m).compose(t)
+        console.write(xs.transduce(xf2).sum().to_string())
+
+        # inline .compose
+        console.write(xs.transduce(.filter(x => x > 5).compose(.map(x => x * 100))).sum().to_string())
