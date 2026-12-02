@@ -2026,12 +2026,14 @@
 
       ;; hickey-cycle-312 Phase 2 — zero-arg `.first` on `Seq of T`
       ;; returns the first element (nil envelope on empty). Rewritten
-      ;; in lower-method-call to `.to_list().at(0)`; List has no zero-
-      ;; arg `.first` sugar (the predicate form takes a lambda), so we
-      ;; register the return-kw here only on the Seq kind.
+      ;; in lower-method-call to `.to_list().at(0)`.
+      ;; hickey-cycle-315 step 2d — widened to List of T so fused
+      ;; chains `xs.filter(p).first()` and `xs.take(n).first()` resolve
+      ;; their outer return type (the fusion path handles the actual
+      ;; lowering; this only needs a return-kw registration).
       (and (map? target-ty) (:atom target-ty)
-           (= :seq-container
-              (:kind (env/env-lookup ctx :atom-env (:atom target-ty))))
+           (contains? #{:list-container :seq-container}
+                      (:kind (env/env-lookup ctx :atom-env (:atom target-ty))))
            (= "first" method-name)
            (zero? (count (:args call-node))))
       (let [elem-name (:element-type (env/env-lookup ctx :atom-env
@@ -3623,29 +3625,69 @@
                     :body (:body lam)}))
       nil))))
 
-(defn- int-container-receiver
-  "If `receiver-ast` is a container of element type Int (List / Seq),
-   return {:kind :list-container | :seq-container :element \"Int\"}; nil
-   otherwise."
+(defn- fusion-elem-info
+  "Per-element-type bundle used by the chain fusion emitter:
+     :tk            — type-kw for lambda-param binding during lower.
+     :c-type        — local C type for the per-iter element.
+     :unbox         — fn [id-expr] → c-expr that reads id into that type.
+     :optional-c    — _Cxc_Optional_<T> C type for first/at.
+     :optional-zero — the `{0}` zero-init literal of that Optional.
+     :optional-ctor — fn [value-expr] → the `{.present=1, .value=v}`
+                       compound literal.
+   Return nil for element types outside the fusion matrix (records,
+   atoms, enums, nested containers). Those keep their un-fused per-
+   method lowerings until a later landing adds struct unbox + NSValue
+   boxing to the fusion path."
+  [elem-name]
+  (case elem-name
+    "Int"    {:tk            :int
+              :c-type        "int64_t"
+              :unbox         (fn [eid] (str "[(NSNumber *)" eid " longLongValue]"))
+              :optional-c    "_Cxc_Optional_Int64"
+              :optional-zero "(_Cxc_Optional_Int64){0}"
+              :optional-ctor (fn [v] (str "(_Cxc_Optional_Int64){.present = 1, "
+                                          ".value = " v "}"))}
+    "String" {:tk            :string
+              :c-type        "NSString *"
+              :unbox         (fn [eid] (str "(NSString *)" eid))
+              :optional-c    "_Cxc_Optional_String"
+              :optional-zero "(_Cxc_Optional_String){0}"
+              :optional-ctor (fn [v] (str "(_Cxc_Optional_String){.present = 1, "
+                                          ".value = " v "}"))}
+    "Bool"   {:tk            :bool
+              :c-type        "BOOL"
+              :unbox         (fn [eid] (str "[(NSNumber *)" eid " boolValue]"))
+              :optional-c    "_Cxc_Optional_Bool"
+              :optional-zero "(_Cxc_Optional_Bool){0}"
+              :optional-ctor (fn [v] (str "(_Cxc_Optional_Bool){.present = 1, "
+                                          ".value = " v "}"))}
+    nil))
+
+(defn- container-receiver
+  "If `receiver-ast` is a `List of T` or `Seq of T` whose element type
+   is in the fusion matrix (see `fusion-elem-info`), return a map with
+   :kind, :element, and :elem-info. Nil otherwise so fusion falls
+   back to the per-method lowering."
   [receiver-ast ctx]
   (let [target-ty (unwrap-tk (infer-type receiver-ast ctx))
         info      (when (and (map? target-ty) (:atom target-ty))
                     (env/env-lookup ctx :atom-env (:atom target-ty)))
         kind      (:kind info)
-        elem      (:element-type info)]
+        elem      (:element-type info)
+        ei        (when elem (fusion-elem-info elem))]
     (when (and (contains? #{:list-container :seq-container} kind)
-               (= "Int" elem))
-      {:kind kind :element elem})))
+               ei)
+      {:kind kind :element elem :elem-info ei})))
 
 (defn- lower-chain-middle
   "Lower one middle for the fusion emitter. For filter/map, binds the
-   lambda param against :int in ctx and lowers the body."
-  [middle ctx]
+   lambda param against the element type-kw in ctx and lowers the body."
+  [middle elem-tk ctx]
   (case (:kind middle)
     (:filter :map)
     (let [pname    (:param middle)
           body-ctx (-> ctx
-                       (assoc-in [:locals pname] :int)
+                       (assoc-in [:locals pname] elem-tk)
                        (update :c-param-names (fnil conj #{}) pname))
           body-lo  (lower-expr (:body middle) body-ctx)]
       (assoc middle
@@ -3657,9 +3699,12 @@
 
 (defn- lower-chain-terminal
   "Lower the terminal descriptor so the emitter can consume lowered
-   nodes. Binds any lambda params and lambda bodies against :int in
-   ctx."
-  [terminal ctx]
+   nodes. Binds predicate / for-each / any / all lambda params against
+   the element type-kw. Fold binds `acc` to the seed's inferred type-kw
+   and `elem` to the element type-kw, so a List of String folded into
+   Int (`xs.filter(…).fold(0, (acc, s) => acc + s.length())`) resolves
+   both locals."
+  [terminal elem-tk ctx]
   (case (:kind terminal)
     (:count :sum :first :at)
     (cond-> terminal
@@ -3669,7 +3714,7 @@
     (:first-p :for-each :any :all)
     (let [pname    (:param terminal)
           body-ctx (-> ctx
-                       (assoc-in [:locals pname] :int)
+                       (assoc-in [:locals pname] elem-tk)
                        (update :c-param-names (fnil conj #{}) pname))
           body-lo  (lower-expr (:body terminal) body-ctx)]
       (assoc terminal
@@ -3679,106 +3724,101 @@
     :fold
     (let [acc-name  (:acc terminal)
           elem-name (:elem terminal)
+          seed-tk   (infer-type (:seed terminal) ctx)
           body-ctx  (-> ctx
-                        (assoc-in [:locals acc-name] :int)
-                        (assoc-in [:locals elem-name] :int)
+                        (assoc-in [:locals acc-name] seed-tk)
+                        (assoc-in [:locals elem-name] elem-tk)
                         (update :c-param-names
                                 (fnil into #{}) [acc-name elem-name]))
           seed-lo   (lower-expr (:seed terminal) ctx)
-          body-lo   (lower-expr (:body terminal) body-ctx)]
+          body-lo   (lower-expr (:body terminal) body-ctx)
+          seed-c    (type-kw->c-type seed-tk (:seed terminal))]
       (assoc terminal
              :acc-c   (c-safe-id acc-name)
              :elem-c  (c-safe-id elem-name)
              :seed-lo seed-lo
-             :body-lo body-lo))))
+             :body-lo body-lo
+             :seed-c  seed-c))))
 
 (defn- fused-chain-c
   "Render the fused C stmt-expression for one chain shape. `arg-strs`
    contains the rendered strings in order: receiver, then all arg-nodes
    captured in `arg-order` (middle bodies/counts, terminal bodies/seeds).
-   `shape` carries the pre-resolved param-c names and terminal kind."
+   `shape` carries the pre-resolved param-c names, terminal kind, and
+   element :c-type / :unbox / :optional-c / :optional-ctor / :optional-
+   zero."
   [shape arg-strs]
   (let [xs-str       (first arg-strs)
-        ;; Build a map from arg-order index to rendered string so the
-        ;; closure can look up each lowered node's final C text.
         idx->str     (into {} (map vector (range) (rest arg-strs)))
-        ;; Terminal shape drives the accumulator decl + return expr.
         terminal     (:terminal shape)
         middles      (:middles shape)
         term-kind    (:kind terminal)
+        elem-info    (:elem-info shape)
+        elem-c       (:c-type elem-info)
+        elem-unbox   ((:unbox elem-info) "_cxc_e")
+        opt-c        (:optional-c elem-info)
+        opt-zero     (:optional-zero elem-info)
+        opt-ctor     (:optional-ctor elem-info)
         acc-decl-ret
         (case term-kind
           :count     {:decl "__block int64_t __cxc_acc = 0;"
                       :step "__cxc_acc++;"
-                      :ret  "__cxc_acc"
-                      :c-return "int64_t"}
+                      :ret  "__cxc_acc"}
           :sum       {:decl "__block int64_t __cxc_acc = 0;"
                       :step "__cxc_acc += _cxc_x;"
-                      :ret  "__cxc_acc"
-                      :c-return "int64_t"}
-          :first     {:decl "_Cxc_Optional_Int64 __cxc_acc = (_Cxc_Optional_Int64){0};"
-                      :step "__cxc_acc = (_Cxc_Optional_Int64){.present = 1, .value = _cxc_x}; break;"
-                      :ret  "__cxc_acc"
-                      :c-return "_Cxc_Optional_Int64"}
+                      :ret  "__cxc_acc"}
+          :first     {:decl (str opt-c " __cxc_acc = " opt-zero ";")
+                      :step (str "__cxc_acc = " (opt-ctor "_cxc_x") "; break;")
+                      :ret  "__cxc_acc"}
           :first-p   (let [pbody (idx->str (:body-idx terminal))
                            pname (:param-c terminal)]
-                       {:decl "_Cxc_Optional_Int64 __cxc_acc = (_Cxc_Optional_Int64){0};"
-                        :step (str "int64_t " pname " = _cxc_x; "
+                       {:decl (str opt-c " __cxc_acc = " opt-zero ";")
+                        :step (str elem-c " " pname " = _cxc_x; "
                                    "if (" pbody ") { __cxc_acc = "
-                                   "(_Cxc_Optional_Int64){.present = 1, "
-                                   ".value = _cxc_x}; break; }")
-                        :ret  "__cxc_acc"
-                        :c-return "_Cxc_Optional_Int64"})
+                                   (opt-ctor "_cxc_x") "; break; }")
+                        :ret  "__cxc_acc"})
           :at        (let [idx-str (idx->str (:idx-idx terminal))]
                        {:decl (str "int64_t __cxc_i = 0; "
                                    "int64_t __cxc_target = (" idx-str "); "
-                                   "_Cxc_Optional_Int64 __cxc_acc = (_Cxc_Optional_Int64){0};")
+                                   opt-c " __cxc_acc = " opt-zero ";")
                         :step (str "if (__cxc_i == __cxc_target) { "
-                                   "__cxc_acc = (_Cxc_Optional_Int64){"
-                                   ".present = 1, .value = _cxc_x}; break; "
+                                   "__cxc_acc = " (opt-ctor "_cxc_x") "; "
+                                   "break; "
                                    "} __cxc_i++;")
-                        :ret  "__cxc_acc"
-                        :c-return "_Cxc_Optional_Int64"})
+                        :ret  "__cxc_acc"})
           :for-each  (let [pbody (idx->str (:body-idx terminal))
                            pname (:param-c terminal)]
                        {:decl ""
-                        :step (str "int64_t " pname " = _cxc_x; "
+                        :step (str elem-c " " pname " = _cxc_x; "
                                    "(void)(" pbody ");")
-                        :ret  "(void)0"
-                        :c-return "void"})
-          :fold      (let [sbody (idx->str (:body-idx terminal))
-                           seed  (idx->str (:seed-idx terminal))
-                           acc   (:acc-c terminal)
-                           elem  (:elem-c terminal)]
-                       {:decl (str "__block int64_t __cxc_acc = (" seed ");")
-                        :step (str "int64_t " acc " = __cxc_acc; "
-                                   "int64_t " elem " = _cxc_x; "
+                        :ret  "(void)0"})
+          :fold      (let [sbody  (idx->str (:body-idx terminal))
+                           seed   (idx->str (:seed-idx terminal))
+                           acc    (:acc-c terminal)
+                           elem   (:elem-c terminal)
+                           seed-c (:seed-c terminal)]
+                       {:decl (str "__block " seed-c " __cxc_acc = (" seed ");")
+                        :step (str seed-c " " acc " = __cxc_acc; "
+                                   elem-c " " elem " = _cxc_x; "
                                    "__cxc_acc = (" sbody ");")
-                        :ret  "__cxc_acc"
-                        :c-return "int64_t"})
+                        :ret  "__cxc_acc"})
           :any       (let [pbody (idx->str (:body-idx terminal))
                            pname (:param-c terminal)]
                        {:decl "__block BOOL __cxc_acc = NO;"
-                        :step (str "int64_t " pname " = _cxc_x; "
+                        :step (str elem-c " " pname " = _cxc_x; "
                                    "if (" pbody ") { __cxc_acc = YES; break; }")
-                        :ret  "__cxc_acc"
-                        :c-return "BOOL"})
+                        :ret  "__cxc_acc"})
           :all       (let [pbody (idx->str (:body-idx terminal))
                            pname (:param-c terminal)]
                        {:decl "__block BOOL __cxc_acc = YES;"
-                        :step (str "int64_t " pname " = _cxc_x; "
+                        :step (str elem-c " " pname " = _cxc_x; "
                                    "if (!(" pbody ")) { __cxc_acc = NO; break; }")
-                        :ret  "__cxc_acc"
-                        :c-return "BOOL"}))
-        ;; Build middle layers. Each middle wraps the inner body in a
-        ;; guard / rewrite / counter. We emit them as nested C scopes
-        ;; pre-step: inner-to-outer, so filter-skip and take-break
-        ;; happen in source order. Each middle gets its own brace-
-        ;; delimited block so the lambda param (e.g. `x`) doesn't
-        ;; collide across sibling middles. `_cxc_x` lives in the
-        ;; outer for-body scope so map's rebind is visible to later
-        ;; middles, and continue/break escape any nested block to
-        ;; the enclosing for.
+                        :ret  "__cxc_acc"}))
+        ;; Middle layers nest inner-to-outer; each gets its own brace
+        ;; block so sibling lambda params (e.g. two `x`s) don't collide.
+        ;; `_cxc_x` lives in the outer for-body scope so a `map` rebind
+        ;; is visible to later middles. continue/break escape any
+        ;; nested block to the enclosing for.
         wrap-middles
         (fn [inner-c]
           (reduce
@@ -3788,13 +3828,13 @@
                  :filter
                  (let [pname (:param-c middle)
                        pbody (idx->str (:body-idx middle))]
-                   (str "{ int64_t " pname " = _cxc_x; "
+                   (str "{ " elem-c " " pname " = _cxc_x; "
                         "if (!(" pbody ")) { continue; } "
                         acc " }"))
                  :map
                  (let [pname (:param-c middle)
                        pbody (idx->str (:body-idx middle))]
-                   (str "{ int64_t " pname " = _cxc_x; "
+                   (str "{ " elem-c " " pname " = _cxc_x; "
                         "_cxc_x = (" pbody "); "
                         acc " }"))
                  :take
@@ -3807,7 +3847,6 @@
                       acc))))
            inner-c
            (reverse middles)))
-        ;; Pre-loop state for take/drop middles.
         middle-state-decls
         (apply str
                (for [m middles
@@ -3816,44 +3855,46 @@
                  (case (:kind m)
                    :take (str "int64_t __cxc_take_" i " = (" n-str "); ")
                    :drop (str "int64_t __cxc_drop_" i " = (" n-str "); "))))
-        loop-body (wrap-middles (:step acc-decl-ret))
-        void-term? (= :for-each term-kind)]
+        ;; Terminal step lives in its own brace block so a `.filter(s
+        ;; => …)` middle and a `.for_each(s => …)` terminal (sharing
+        ;; the same lambda param name) don't redeclare `s` in the same
+        ;; scope.
+        loop-body  (wrap-middles (str "{ " (:step acc-decl-ret) " }"))
+        void-term? (= :for-each term-kind)
+        head       (str "({ "
+                        middle-state-decls
+                        (:decl acc-decl-ret) " "
+                        "for (id _cxc_e in [(" xs-str ") elements]) { "
+                        elem-c " _cxc_x = " elem-unbox "; "
+                        loop-body
+                        "} ")]
     (if void-term?
-      (str "({ "
-           middle-state-decls
-           (:decl acc-decl-ret) " "
-           "for (id _cxc_e in [(" xs-str ") elements]) { "
-           "int64_t _cxc_x = [(NSNumber *)_cxc_e longLongValue]; "
-           loop-body
-           "} (void)0; })")
-      (str "({ "
-           middle-state-decls
-           (:decl acc-decl-ret) " "
-           "for (id _cxc_e in [(" xs-str ") elements]) { "
-           "int64_t _cxc_x = [(NSNumber *)_cxc_e longLongValue]; "
-           loop-body
-           "} "
-           (:ret acc-decl-ret) "; })"))))
+      (str head "(void)0; })")
+      (str head (:ret acc-decl-ret) "; })"))))
 
 (defn- try-fuse-chain
-  "hickey-cycle-315 step 2c — generic container-pipeline fusion. If
-   `call-node` is a transducer-eligible terminal whose target chain
-   peels down to a `List of Int` or `Seq of Int` receiver, emit a
-   single fused stmt-expression."
+  "hickey-cycle-315 step 2c/2d — generic container-pipeline fusion.
+   If `call-node` is a transducer-eligible terminal whose target chain
+   peels down to a `List of T` / `Seq of T` receiver with T in the
+   fusion matrix (Int, String, Bool at v1.0), emit a single fused
+   stmt-expression. Sum gates on Int-only (nonsense for other types)."
   [call-node ctx]
   (when-let [terminal (classify-terminal call-node)]
     (let [chain-src        (:target (:callee call-node))
           [base middles]   (peel-middles chain-src)
-          receiver-info    (int-container-receiver base ctx)]
-      ;; Fire fusion only when at least one middle is present. A bare
-      ;; terminal (`.count`, `.sum`, `.fold`, …) falls through to its
-      ;; pre-existing per-container lowering so test snapshots on those
-      ;; shapes stay stable. The whole point of fusion is middle +
-      ;; terminal collapse into one loop; no middles means no fusion.
-      (when (and receiver-info (seq middles))
+          receiver-info    (container-receiver base ctx)
+          elem-info        (:elem-info receiver-info)
+          elem-tk          (:tk elem-info)
+          sum-ok?          (or (not= :sum (:kind terminal))
+                               (= :int elem-tk))]
+      ;; Fire fusion only when at least one middle is present AND the
+      ;; terminal is defined for this element type. Bare terminals
+      ;; (`.count`, `.sum`, `.fold`, …) fall through to their pre-
+      ;; existing per-container lowering so test snapshots stay stable.
+      (when (and receiver-info (seq middles) sum-ok?)
         (let [target-lo        (lower-expr base ctx)
-              lowered-middles  (mapv #(lower-chain-middle % ctx) middles)
-              lowered-terminal (lower-chain-terminal terminal ctx)
+              lowered-middles  (mapv #(lower-chain-middle % elem-tk ctx) middles)
+              lowered-terminal (lower-chain-terminal terminal elem-tk ctx)
               ;; Collect every lowered sub-node into one :args vector so
               ;; emit renders each one through emit-expr. Track each
               ;; node's index on the terminal/middles so the emitter
@@ -3897,11 +3938,14 @@
                                 :seed-idx seed-idx
                                 :body-idx body-idx)]))
               final-args (into [target-lo] args)
-              shape      {:middles  middles-with-idx
-                          :terminal terminal-with-idx}]
+              shape      {:middles   middles-with-idx
+                          :terminal  terminal-with-idx
+                          :elem-info elem-info}]
           {:node :ffi-call
            :name (str "_cxc_fuse_chain_"
-                      (name (:kind terminal)) "_int_list")
+                      (name (:kind terminal)) "_"
+                      (:element receiver-info) "_"
+                      (name (:kind receiver-info)))
            :args final-args
            :emit-c-fn (fn [arg-strs] (fused-chain-c shape arg-strs))})))))
 

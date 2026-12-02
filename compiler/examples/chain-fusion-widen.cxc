@@ -1,0 +1,34 @@
+def main:
+    use console: Console
+    -> init
+        ss: List of String! => ["ant", "bee", "cat", "dog", "elk", "fox"]
+        bs: List of Bool! => [true, false, true, true, false, true]
+    init -> running
+        # String of List: filter + each supported terminal
+        console.write(ss.filter(s => s.length() > 2).count().to_string())
+        ss.filter(s => s != "cat").for_each(s => console.write("keep-" + s))
+        console.write(ss.filter(s => s.starts_with("c")).first() ?? "none")
+        console.write(ss.filter(s => s == "elk").at(0) ?? "miss")
+
+        # fold a List of String into an Int tally
+        console.write(ss.filter(s => s.length() == 3).fold(0, (acc, e) => acc + 1).to_string())
+
+        # any / all over String predicates
+        let has_d: Bool = ss.any(s => s == "dog")
+        let all_short: Bool = ss.all(s => s.length() == 3)
+        console.write(has_d.to_string())
+        console.write(all_short.to_string())
+
+        # Bool of List: filter + count true elements
+        console.write(bs.filter(b => b).count().to_string())
+        console.write(bs.filter(b => b == false).count().to_string())
+
+        # Bool: any / all
+        let any_true: Bool = bs.any(b => b)
+        let all_true: Bool = bs.all(b => b)
+        console.write(any_true.to_string())
+        console.write(all_true.to_string())
+
+        # Bool: take / drop with first
+        console.write((bs.take(3).first() ?? false).to_string())
+        console.write((bs.drop(1).first() ?? false).to_string())
