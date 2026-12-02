@@ -1,0 +1,33 @@
+def Source(limit: Int!):
+    n: Int!
+
+    -> ticking
+        n => 0
+        self :> tick
+
+    ticking <: tick -> ticking
+        |: n < limit
+        n => n + 1
+        self :> tick
+        :> value(v: n)
+
+    ticking <: tick -> end
+        |: n == limit
+        :> done_all
+
+def main:
+    use console: Console
+    src: Source
+
+    -> init
+        src => Source(limit: 6)
+    init -> running
+
+    # .map rewrites the payload; .filter gates on the rewritten value;
+    # .take(n) retires the subscription after n matches. Chain reads
+    # left-to-right: value -> map -> filter -> take -> arm body.
+    running <: src.value(v: Int!).map(x => x * x).filter(y => y > 3).take(2) -> running
+        console.write(v.to_string())
+
+    running <: src.done_all -> end
+        console.write("done")

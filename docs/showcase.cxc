@@ -23,6 +23,11 @@
 #   Ctor params      — `def X(arg: T = default):` — the one position where
 #                      `=` default still lives.
 #   Statement let    — `let name: T = expr` inside arm bodies.
+#   Stream combinators
+#                    — arm-head `.map(f).filter(p).take(n)` /
+#                      `.first()` on a single-atom stream source.
+#                      Composes at compile time; the subscription
+#                      retires once a terminating combinator fires.
 #
 # Not exercised here (covered elsewhere):
 #
@@ -56,6 +61,26 @@ def Task:
 
 def WorkerError:
     reason : String!
+
+# Stream source for the arm-head combinator demo. Emits `pulse(n: Int!)`
+# for n = 0..limit-1, then `done_pulsing`. main subscribes with
+# `.map(x => x * x).filter(y => y > 2).take(2)` to show the full chain.
+def Pulser(limit: Int!):
+    n : Int!
+
+    -> pulsing
+        n => 0
+        self :> tick
+
+    pulsing <: tick -> pulsing
+        |: n < limit
+        n => n + 1
+        self :> tick
+        :> pulse(v: n)
+
+    pulsing <: tick -> end
+        |: n == limit
+        :> done_pulsing
 
 # -------------------------------------------------- Worker atom
 
@@ -108,6 +133,7 @@ def main:
                                   Task(kind: TaskKind.buffer_it,  payload: "later-1"),
                                   Task(kind: TaskKind.buffer_it,  payload: "later-2"),
                                   Task(kind: TaskKind.discard_it, payload: "gone")]
+        pulser : Pulser       => Pulser(limit: 5)
     init -> running
         tasks.for_each(t => |> worker.submit(t: t))
 
@@ -126,6 +152,12 @@ def main:
         console.write("first-buffered: " + first)
 
         worker :> stop                    # async stop — wildcard arm catches
-        self :> finish
 
-    running <: finish -> end
+    # Arm-head stream combinator chain. Pulser emits v=0..4; .map squares
+    # each, .filter keeps > 2, .take(2) retires the subscription after
+    # the first two matches. v arrives in the arm body as the mapped
+    # value, not the original.
+    running <: pulser.pulse(v: Int!).map(x => x * x).filter(y => y > 2).take(2) -> running
+        console.write("pulse-sq: " + v.to_string())
+
+    running <: pulser.done_pulsing -> end

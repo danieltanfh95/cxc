@@ -10,6 +10,7 @@ Each `NN-<name>.cxc` compiles and runs standalone. `./verify.sh` recompiles ever
 | 04 | enum + record + guard dispatch | [04-enum-record-dispatch.cxc](04-enum-record-dispatch.cxc) | `def Kind: case a case b`, record with typed fields, one `<:` arm per case, wildcard arm at end, `.for_each` lambda |
 | 05 | container methods | [05-container-list.cxc](05-container-list.cxc) | `List of T` functional methods `.append`, `.filter`, `.count`, `.for_each`. No imperative mutation |
 | 06 | atom-loop counter | [06-atom-loop-counter.cxc](06-atom-loop-counter.cxc) | iteration via phase transition + `self :> tick` retry + guarded exit arm, no `while` loop. Sub-atom emits `:> finished`, parent waits on it |
+| 07 | stream combinators | [07-stream-combinators.cxc](07-stream-combinators.cxc) | `.map` / `.filter` / `.take` / `.first` at arm-head on a single-atom stream source. Payload typed `(v: Int!)`. Chain reads value → map → filter → take → arm. Payload constraint: one non-sender arg, non-null scalar at v1.0. |
 
 ## When to include which
 
@@ -24,6 +25,8 @@ Each `NN-<name>.cxc` compiles and runs standalone. `./verify.sh` recompiles ever
 **Task that maintains a list of values: include 05.** Otherwise the model will reach for imperative `.add()` / `.remove()` calls that cxc does not have.
 
 **Task that iterates with per-step effects or state transitions: include 06.** Otherwise the model will reach for `while` to drive atom-level loops. `while` is bootstrap-only for pure computation. Atom-level iteration is phase transitions plus `self :> retry`.
+
+**Task that subscribes to a stream and wants only the first match / first N / filtered / mapped: include 07.** Otherwise the model will write a counter field + guard in the arm body to reproduce `.take(n)` / `.first()`, or an inline `|:` in the body to reproduce `.filter(p)`. Arm-head combinators retire the subscription at the source once the terminating combinator fires.
 
 ## Verification
 
