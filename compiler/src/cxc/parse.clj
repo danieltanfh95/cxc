@@ -888,6 +888,17 @@
                         [e p2]))
                 "[" (let [[items p] (parse-list-literal tokens pos)]
                       [items p])
+                ;; hickey-cycle-316 (2026-12-02) — leading-dot Transducer
+                ;; construction. `.filter(p)` at expression start is a
+                ;; Transducer value. Downstream passes walk the postfix
+                ;; chain (`{:node :dot :target {:node :transducer-start}
+                ;; :field "filter"} ...`) and element type is inferred
+                ;; from context (annotation or `.transduce(xf)` receiver).
+                ;; Permitted chain methods: filter/map/take/drop/compose
+                ;; checked post-parse.
+                "." (if (at? tokens (inc pos) :ident)
+                      [{:node :transducer-start} pos]
+                      (fail! tokens pos "unexpected punctuation in expression"))
                 (fail! tokens pos "unexpected punctuation in expression"))
       :glyph  (case (t-value t)
                 ;; R6 (2026-08-31, decisions-frozen-2026-08-31-glyphs.md) —

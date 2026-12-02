@@ -2010,6 +2010,19 @@
            (= 1 (count (:args call-node))))
       target-ty
 
+      ;; hickey-cycle-316 (2026-12-03) — `.transduce(xf)` on List/Seq.
+      ;; Container-preserving method whose xf argument is a Transducer
+      ;; of T (leading-dot literal at v1.0 B1). Lowering handled inside
+      ;; `try-fuse-chain` via `peel-middles` splice; infer-type just
+      ;; registers the return as the receiver type so outer `.sum()` /
+      ;; `.count()` / etc. resolve.
+      (and (map? target-ty) (:atom target-ty)
+           (contains? #{:list-container :seq-container}
+                      (:kind (env/env-lookup ctx :atom-env (:atom target-ty))))
+           (= "transduce" method-name)
+           (= 1 (count (:args call-node))))
+      target-ty
+
       ;; hickey-cycle-315 — `.phase()` on any non-container atom returns the
       ;; current phase name as a String. Backed by the @property phase
       ;; (NSString) already declared on every emitted atom class. Users
@@ -3545,12 +3558,27 @@
 (defn- peel-middles
   "Walk an AST starting from `node`; collect every transducer-eligible
    middle call into a vector and return [base middles] where `base` is
-   the deepest non-middle AST."
+   the deepest non-middle AST.
+
+   hickey-cycle-316 (2026-12-03) — also peels `.transduce(xf)` calls
+   whose xf argument is a literal leading-dot chain, splicing the xf's
+   middles into the outer chain. Enables `xs.transduce(.filter(p).map(f))
+   .count()` to fuse identically to `xs.filter(p).map(f).count()`.
+   A leading-dot chain by itself peels down to a `:transducer-start`
+   base with the chain's middles accumulated. Non-literal `xf` (named
+   let-binding) is deferred to B2."
   [node]
   (loop [cur node, acc []]
-    (if (and (= :call (:node cur))
-             (= :dot (:node (:callee cur)))
-             (contains? transducer-middles (:field (:callee cur))))
+    (cond
+      ;; hickey-cycle-316 — leading-dot root; stop, acc is the
+      ;; transducer's middles.
+      (= :transducer-start (:node cur))
+      [cur acc]
+
+      ;; middle on a dot-call
+      (and (= :call (:node cur))
+           (= :dot (:node (:callee cur)))
+           (contains? transducer-middles (:field (:callee cur))))
       (let [field   (:field (:callee cur))
             args    (:args cur)
             middle  (case field
@@ -3574,6 +3602,22 @@
           (recur (:target (:callee cur))
                  (into [middle] acc))
           [cur acc]))
+
+      ;; hickey-cycle-316 — .transduce(xf) with literal leading-dot
+      ;; xf. Peel xf's middles, splice before the current acc, recurse
+      ;; on the receiver.
+      (and (= :call (:node cur))
+           (= :dot (:node (:callee cur)))
+           (= "transduce" (:field (:callee cur)))
+           (= 1 (count (:args cur))))
+      (let [xf-arg      (get-in cur [:args 0 :value])
+            [xf-base xf-middles] (peel-middles xf-arg)]
+        (if (= :transducer-start (:node xf-base))
+          (recur (:target (:callee cur))
+                 (into (vec xf-middles) acc))
+          [cur acc]))
+
+      :else
       [cur acc])))
 
 (defn- classify-terminal

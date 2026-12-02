@@ -1,0 +1,375 @@
+# hickey-cycle-316 — the reducible-transducer unification
+
+Open 2026-12-02. Scope-complete design, not a scope memo. The implementation plan at the end is binding.
+
+## Framing
+
+hickey-cycle-315 landed three things.
+
+- Container chain fusion over List and Seq (step 2c/2d). Shared peel, shared emit, nine terminals, four element kinds.
+- Stream combinators (`.first` / `.take` / `.filter` / `.map`) at arm-head position, lowered to transducer blocks attached to subscribers.
+- Bracket-list arm head, `-> init` elision, `.phase()`, `.all` / `.any`, fan-in subscriber transfer.
+
+Cycle-315 settled the *internal* transducer abstraction. Cycle-316 lifts it to a user-visible first-class value AND unifies three "input kinds" under it.
+
+```
+      pull-driven            push-driven, external          push-driven, atom-owned
+      ──────────             ────────────────────           ────────────────────
+      Seq of T               Stream of T                    Queue of Msg
+                                                            (unnamed today;
+                                                             named `mailbox`
+                                                             under the unification)
+
+                                      │
+                                      ▼
+                             Reducible of T
+
+                                      │
+                                      ▼
+                              Transducer of T
+                 Transducer.filter / .map / .take / .drop / .compose
+
+                                      │
+                                      ▼
+                     Consumer forms (per input kind)
+          .fold / .for_each / .first / .at / .count / .sum / .any / .all
+```
+
+Arm-head `<: pattern -> target` on an atom body is sugar for `mailbox.filter(matches-pattern).first().then: body, goto target`. Streams-as-arm-heads are sugar for the same structure where the filter picks pulses from one stream among many flowing into mailbox.
+
+## Why this is a pre-v1.0 landing
+
+Without the unification, the language carries three parallel vocabularies for "receive an event and act on it", one per input kind. A user reading the spec has to learn:
+
+- `.filter` on a List means fuse-into-a-loop.
+- `.filter` on a `_src.ev` arm head means attach-an-xf-block-to-a-subscriber.
+- `<: Foo(x) -> phaseB` arm matches means pattern dispatch on queue head.
+
+These compile to different emit shapes today, but the *concept* is one thing. Shipping v1.0 with three vocabularies ratifies the accidental-grammar story. The syntax would look arbitrary, which it isn't. The unification makes arm-head a sugar whose desugaring is a value expression the user can also write directly.
+
+[[corvid-pre-v1-stabilization]] says fix spec drift before features. The three-vocabulary split IS spec drift from the message-passing primitive (§1.1). Cycle-316 is a drift fix that presents as a feature.
+
+## The model
+
+### Reducible of T
+
+A reducible produces Ts one at a time. Three kinds at v1.0.
+
+```
+Reducible of T
+  ├── Seq of T        pull, finite or lazy-infinite, side-effect-free
+  ├── Stream of T     push, infinite, external source
+  └── Queue of T      push, infinite, atom-owned
+```
+
+List conforms to Seq via its existing lazy iteration surface. Map / Set conform via `.entries` / `.keys` / `.values` / explicit element-seq. Stream of T already exists in the runtime. Queue of T is new as a user-nameable concept.
+
+### Transducer of T
+
+A Transducer of T is a value that transforms a Reducible of T into another Reducible of T. The common case is that users NEVER write an explicit Transducer value, the inline chain on a container (`xs.filter(p).map(f).count()`) is the authoring form and the compiler fuses. Explicit Transducer surface exists for the edge cases, reuse across multiple sources, mailbox-construction attachment, runtime-dynamic composition.
+
+**Authoring form, leading-dot chain.** A leading-dot chain at expression start IS a Transducer value. Reader sees `.filter(p).map(f).take(n)` and reads "filter, then map, then take". The leading-dot literally denotes "no receiver here, slot in whatever arrives later".
+
+```cxc
+# inline (the common case, compiler fuses)
+xs.filter(p).map(f).take(3).count()
+
+# explicit Transducer value (edge case)
+let xf: Transducer of Int = .filter(x => x > 0).map(x => x * 2).take(3)
+
+# applied to a container
+xs.transduce(xf).count()
+
+# applied at mailbox construction
+def Worker:
+    mailbox: transduce(.filter(m => m is Priority && m.level > 5))
+```
+
+**Element type comes from context.** The leading-dot chain inherits its element type from the surrounding annotation or application context. `let xf: Transducer of Int = .filter(x => ...)` → `x` is `Int`. `xs.transduce(.filter(x => ...))` where `xs: List of Int` → `x` is `Int`. Mirrors the leading-dot shorthand for variant cases (§3.7.2).
+
+**Composition.** Inline chaining IS composition. For factored-out parts, `.compose` concatenates.
+
+```cxc
+let f_part: Transducer of Int = .filter(x => x > 0)
+let m_part: Transducer of Int = .map(x => x * 2)
+let xf:     Transducer of Int = f_part.compose(m_part).compose(.take(3))
+```
+
+**Namespaced constructors retired.** Previous drafts of this doc had `Transducer.filter(p)` as the constructor form. Dropped 2026-12-02 in favor of leading-dot, the sugar-maps-to-visual rule picks leading-dot clearly.
+
+### Phase-scoped pipeline
+
+Each phase of an atom has its own transducer pipeline over mailbox. Phase change rebinds which pipeline runs on the next iteration.
+
+```
+atom-loop (semantic):
+    state = initial
+    loop:
+        xf   = pipeline[state.phase]
+        msg  = mailbox.transduce(xf).first()
+        state = run_body(matched_arm, msg, state)
+        if state.phase == end: break
+```
+
+Arm head `<: Foo(x) -> phaseB |: x > 0 then: body` contributes one filter-and-dispatch entry to the phase's pipeline. Multi-arm phases contribute multiple entries, combined by a `first-match` select.
+
+### Arm head as sugar
+
+```cxc
+# user writes
+phaseA
+    <: Foo(x) -> phaseB |: x > 0
+        then: field => x, goto phaseB
+
+# compiler desugars to
+phaseA
+    mailbox
+      .filter(m => m is Foo && m.payload_x > 0)
+      .first()
+      .then(m => { field := m.payload_x, phase := phaseB })
+```
+
+Multi-arm phases desugar to a `select-first` combinator.
+
+```cxc
+# user writes
+phaseA
+    <: Foo -> next
+    <: Bar -> other
+
+# compiler desugars to
+phaseA
+    mailbox
+      .select_first([
+        Pipeline.match(m => m is Foo).then(_ => phase := next),
+        Pipeline.match(m => m is Bar).then(_ => phase := other),
+      ])
+```
+
+`.select_first` is a single-step consumer that scans the next-available message and dispatches to the first matching arm. The exhaustiveness and ordering semantics of arm-head ports directly.
+
+### Stream delivery via mailbox
+
+Streams today attach xf-blocks at the subscriber. Under the unification, a stream subscription enqueues each pulse as an `mailbox` message tagged with its source. The filter at the pipeline level narrows to that source + its payload shape.
+
+```cxc
+# user writes
+running <: timer.tick -> next
+    then: body
+
+# today (cycle-315 shipped)
+subscriber block attached to timer's subscriber list; dispatch on pulse
+
+# under cycle-316
+timer pulse → mailbox.enqueue(TickFrom(timer, payload))
+mailbox.filter(m => m is TickFrom && m.source == timer).first()...
+```
+
+The stream's xf-block path stays as a backend emit optimization. Logically the model is one. The backend may choose block-at-subscriber for simple cases to avoid round-tripping pulses through the queue.
+
+### Transducer-shape, record not atom
+
+A Transducer is a record conforming to the `Transducer` protocol, NOT an atom. Reasons.
+
+- No identity. Two `.filter(x => x > 0)` values with the same predicate are interchangeable. Atoms have identity, records don't.
+- State threads via acc. Clojure's stateful transducers (`take`, `drop`) hold state in per-application closures. In Corvid, state threads externally via the protocol's `.step(acc, x) -> (acc', result)`. The transducer stays pure.
+- No message-passing dispatch. `.compose` is a pure function on two values, not an async message.
+
+Built-in transducers (filter/map/take/drop) have minimal runtime representation (lambda + kind tag). When statically resolvable at a `.transduce` site, they're elided entirely to fusion. No runtime object allocated.
+
+### User-defined transducers (step 4, in scope)
+
+Users author a Transducer by conforming to a protocol.
+
+```cxc
+protocol Transducer of T:
+    init() :- Acc                # per-xf state
+    step(acc: Acc, x: T) :- XfResult of T
+    complete(acc: Acc) :- void
+
+tagged XfResult of T:
+    keep(x: T)                   # pass x downstream
+    skip                         # drop x
+    done                         # signal end-of-reducible
+```
+
+Example. User-defined `debounce`.
+
+```cxc
+def Debounce of T(ms: Int):
+    conforms: Transducer of T
+    last: Int!
+
+    init() :- Debounce(ms: ms, last: 0)
+    step(acc: Debounce of T, x: T) :- XfResult of T
+        let now: Int = clock.now_ms()
+        |: now - acc.last >= acc.ms : XfResult.keep(x)
+        |: else                     : XfResult.skip
+    complete(_: Debounce of T) :- void
+```
+
+Usage uniform across Seq, Stream, Queue.
+
+```cxc
+xs.transduce(Debounce(ms: 50)).for_each(handle)
+ticks.transduce(Debounce(ms: 50)).for_each(handle)
+mailbox.transduce(Debounce(ms: 50)).first().then: body
+```
+
+## Scope boundary
+
+In scope at v1.0.
+
+- `Reducible of T` as a protocol.
+- `Transducer of T` as a user-visible value.
+- Constructors for filter / map / take / drop.
+- `.compose`, `.transduce`.
+- `mailbox` as a named Reducible of Msg on every atom.
+- Mailbox carries an optional transducer pipeline at declaration (`mailbox: transduce(xf)`), applied atom-wide to all incoming messages before arm-head matching.
+- Arm-head syntax formally declared as sugar over `mailbox.filter.first.then`.
+- No per-arm transducer modifier at v1.0. Per-arm granularity is post-v1.0 if use cases surface.
+- Streams flowing into mailbox (logically; backend may optimize).
+- User-defined transducers via Transducer protocol.
+
+Out of scope at v1.0.
+
+- Cross-type `Transducer of (In, Out)` for `.map(f: T → U)`. Direct container method stays.
+- Stateful transducers beyond take/drop built-ins (users may build them via the protocol).
+- `.select_first` as a user-callable combinator (compiler-internal sugar target only at v1.0; expose post-v1.0 after use cases surface).
+- Reducible protocol for user-defined container types (built-ins conform; user-custom containers deferred).
+- Observation-layer reducers (`:-`). Observations stay a synchronous derivation; may unify post-v1.0.
+
+## Semantic preservation
+
+Every existing cxc file compiles to byte-equivalent C (or close enough that behavior is identical) after the unification. Specifically.
+
+- Arm-head fast path. When a phase has only non-stream arm-heads with literal filters, the desugared pipeline fuses to the current C switch-on-selector shape. No perf regression.
+- Stream arm-head fast path. When a phase has a single stream arm with `.first` / `.take`, the backend emits block-at-subscriber as today. The logical model still goes through mailbox; the backend elides the enqueue.
+- Multi-arm phase. `select_first` lowers to arm-order traversal, same as today.
+- Guards. `|:` predicate becomes part of the filter in the desugared pipeline.
+- Pattern destructure. Bound payload vars (`Foo(x)` binding `x`) flow from the filter match into the `.then:` body unchanged.
+- Observations (`:-`). Untouched. Separate concept.
+
+Golden snapshots required on every existing example cxc and every test fixture before the desugar lands.
+
+## Implementation phases
+
+Each phase is a landable commit, suite green at each step.
+
+### Phase A — spec section rewrite
+
+Rewrite §3.7 to declare arm-head as sugar. Add §3.12 (or similar) introducing Reducible, Transducer. Expand §1.1 to frame the three input kinds under Reducible. Add §8.4.1 for mailbox as atom-owned Queue of T.
+
+No compiler change in this phase. Doc-only. Enables the following phases to cite spec rather than invent terms.
+
+### Phase B — user-visible Transducer type + container ops
+
+Doc location. `cxc.lower.transducer` new ns.
+
+Surface.
+- `Transducer of T` as a nominal type (generic wrapper).
+- `Transducer.filter(p)` / `.map(f)` / `.take(n)` / `.drop(n)` constructors.
+- `.compose(other)` method.
+- `.transduce(xf)` on List + Seq.
+
+Lowering.
+- Transducer-of-literal-chain values constant-fold at lower time into the step-2c/2d middle-descriptor vec.
+- `.transduce(xf).count()` etc. reuses the existing fused-chain-c path via the already-landed machinery.
+
+Non-goals.
+- No stream integration.
+- No queue integration.
+- No user-defined transducers.
+- No cross-type map.
+
+Tests. Mirror chain-fusion-all.cxc / widen / record with a `Transducer.xxx` variant.
+
+### Phase C — mailbox as named Reducible
+
+Surface.
+- `mailbox: Queue of Msg` reachable by name in atom bodies (expression position).
+- `mailbox.transduce(xf).first().then: body` as a legal arm-shape (in addition to `<: pattern -> target`).
+
+Lowering.
+- No change to the atom-loop runtime. mailbox is a name that resolves to the internal message queue at lower time.
+- `mailbox.transduce.first.then` lowers to the same arm-match machinery as `<: pattern -> target` for the filter-compatible cases.
+
+Tests. One cxc file exercising mailbox directly, verifying it produces the same trace as the arm-head equivalent.
+
+### Phase D — arm-head desugar via mailbox pipeline
+
+Lowering.
+- At post-parse, `<: pattern -> target` becomes `mailbox.transduce(filter-pattern).first().then: ...`.
+- Multi-arm phase becomes `mailbox.select_first([arm_1, arm_2, ...])`.
+- Phase-scoped pipeline binding falls out of lower-atom.
+
+Tests.
+- Every existing cxc example + test fixture reproduces identical trace.
+- Golden-snapshot C emit matches today's output for the fast paths.
+
+Explicit incomplete-accounting criterion. Any example whose C diverges non-mechanically must be documented as an intentional divergence or the phase blocks.
+
+### Phase E — stream delivery via mailbox
+
+Lowering.
+- Stream pulses enqueue into the receiving atom's mailbox as `StreamPulseFrom(source_id, payload)` messages.
+- Stream arm-head at the receiver becomes `mailbox.filter(m => m is StreamPulseFrom && m.source == src).first()`.
+- Backend keeps block-at-subscriber for one-stream-one-pulse cases as a fast path.
+
+Tests.
+- Trace equivalence on every stream-using cxc.
+- Perf no-regression on the stream combinator fast path.
+
+### Phase F — user-defined transducers
+
+Surface.
+- `protocol Transducer of T` with `.init` / `.step` / `.complete`.
+- `XfResult of T` tagged variant with `.keep` / `.skip` / `.done`.
+
+Lowering.
+- User-defined transducers always go through the runtime dispatch path (virtual call per step).
+- Built-in transducers (filter/map/take/drop) keep their static-fusion emit.
+
+Tests.
+- `debounce` / `throttle` / `distinct` as user-defined transducers in example cxc.
+- Verify composition with built-ins.
+
+## Open questions requiring user sign-off before Phase B
+
+1. **mailbox name.** The queue's user-visible name. Options:
+   - `mailbox` (my pick, matches "incoming" framing).
+   - `inbox` (anthropomorphic).
+   - `messages` (literal).
+   - `queue` (generic).
+   - Keep unnamed, callable as `self.messages()` method.
+
+2. **Arm-head stays as surface syntax forever, or deprecates toward mailbox?** My pick is stays forever as sugar. The sugar is ergonomic for atoms. Deprecation would churn every existing cxc.
+
+3. **`.select_first` user-visible at v1.0 or compiler-internal only?** My pick is compiler-internal only. User-visibility can be additive post-v1.0.
+
+4. **Cross-type `.map` inside Transducer values at v1.0 or not?** My pick is not. `.map(f: T → U)` stays as a direct container method. Transducer values are same-type at v1.0.
+
+5. **Protocol name for user-defined transducers.** `Transducer` protocol vs `TransducerProtocol` vs separate name. My pick is reuse `Transducer` — the type `Transducer of T` IS the protocol plus a wrapper for the built-ins.
+
+6. **XfResult shape.** `XfResult.keep(x) / .skip / .done` vs `Option of T` + separate done signal vs bare `(T, Bool)` tuple. My pick is tagged variant for clarity.
+
+## Dependencies on prior memories
+
+- [[corvid-no-user-operators]] rules out `|` composition. `.compose` method only.
+- [[corvid-pre-v1-stabilization]] rationalizes landing this before v1.0.
+- [[corvid-no-annotations]] means no decorator on user transducers; conformance is via `conforms: Transducer of T`.
+- [[feedback-check-parser-before-proposing-cxc-feature]] means parse.clj diff lands with each phase.
+- [[feedback-explicit-incomplete-accounting]] means each phase ends with a "what's still incomplete" header.
+- [[corvid-end-phase-is-sentinel]] the atom-loop semantics for terminal phase preserves.
+- [[corvid-async-send-snapshots-args]] self-send snapshot semantics preserve under the unification.
+
+## Close criteria
+
+Cycle-316 closes when:
+
+- Phase A spec rewrite lands.
+- Phases B through F land, each with tests, suite green at each step.
+- Every existing cxc example compiles and traces identically.
+- The surface guide `docs/writing-corvid/` updated for arm-head-as-sugar.
+- `docs/PATTERNS.md` updated with Reducible / Transducer patterns.
+- A worked example `examples/transducer-unification-showcase.cxc` exercises Seq, Stream, Queue with the same Transducer value.

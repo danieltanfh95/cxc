@@ -897,6 +897,8 @@ Rationale: §1.2 committed to intent, not authority, but the language kept autho
 
 Method calls are messages sent to objects. libobjc2 routes messages, registers handlers, and introspects the message table. Every method is semantically dispatchable at runtime. Static dispatch is a compilation strategy, not a semantic model.
 
+**Reducible generalization.** Message passing generalizes to reducible consumption. A reducible produces values one at a time, pull-driven (`Seq of T`, synchronous), push-driven external (`Stream of T`, event source), or push-driven atom-owned (`Queue of T`, the atom's own mailbox). One transducer vocabulary (`.filter` / `.map` / `.take` / `.drop` / `.compose`) applies to all three. The container dot-chain (`xs.filter(p).count()`) and the atom receive-glyph (`<: Foo(x) -> phaseB`) are two surfaces for the same primitive. See §3.12 for the Reducible / Transducer types and §8.4.1 for mailbox.
+
 ### 1.2 Author intent, not authority
 
 Library authors express intent about how their code will be used. Annotations that describe intent are welcome. Annotations that enforce restrictions on downstream users are not.
@@ -4258,6 +4260,40 @@ color:
 
 **Compiled emit, agent-shape scrutinees.** When the scrutinee's type is an agent-shape def, the compiler emits an actual receive-glyph subscription, the enclosing scope subscribes to the agent's message shapes, and each `<:` alternative is a handler. This is the equivalent of `<:` inside a class body (§4), pulled to expression position.
 
+**Arm-head inside an atom body is sugar over the mailbox pipeline.** A class-body arm head of the shape `<: pattern -> target |: guard then: body` desugars at post-parse into a mailbox consumer composed with the phase's other arms. The desugaring is one-to-one, guards become part of the filter predicate, pattern binds flow into the body, phase transitions become the target of the consumer's effect.
+
+```elixir
+# user writes
+phaseA
+    <: Foo(x) -> phaseB |: x > 0
+        then: field => x
+
+# compiler desugars to
+phaseA
+    mailbox
+      .filter(m => m is Foo && extract(m, :x) > 0)
+      .first()
+      .then(m => { field := extract(m, :x), phase := phaseB })
+```
+
+Multi-arm phases desugar to a `select_first` compiler-internal combinator that scans the mailbox for the first message matching any of the phase's arm filters and routes to the matching arm's body.
+
+```elixir
+# user writes
+phaseA
+    <: Foo -> next
+    <: Bar -> other
+
+# compiler desugars to
+phaseA
+    mailbox.select_first([
+        arm_1 = filter(m => m is Foo).then(_ => phase := next),
+        arm_2 = filter(m => m is Bar).then(_ => phase := other),
+    ])
+```
+
+`select_first` is compiler-internal at v1.0, users address the same semantics via arm-head syntax. See §3.12 for the Transducer value type and §8.4.1 for the mailbox. The arm-head sugar is the preferred form for authoring, the desugaring is specified for implementers and for users who need to understand compiler behavior.
+
 **Statement position.** A `<expression>:` block used in statement position discards the produced value. Same shape rule as `if` / `while` used as statements (§3.8).
 
 #### 3.7.1 No Destructuring Bindings
@@ -5410,6 +5446,80 @@ Sugar accessors: `Double.infinity`, `Double.nan`, `Double.epsilon`.
 **Notes on use:**
 - `Bounded` is generic-code friendly, `function clamp<T: Bounded>(x: T, lo: T, hi: T) -> T` works uniformly.
 - Types without a natural bound (arbitrary-precision integers, strings) do not conform to `Bounded`.
+
+### 3.12 Reducibles and Transducers
+
+cxc has one abstraction for "a producer of values consumed one at a time". A **Reducible of T** produces Ts. Three concrete shapes conform at v1.0.
+
+```
+Reducible of T
+  ├── Seq of T        pull-driven, finite or lazy-infinite, side-effect-free
+  ├── Stream of T     push-driven, external source (atom's emitted streams, FFI callbacks)
+  └── Queue of T      push-driven, atom-owned (the mailbox, §8.4.1)
+```
+
+Arrays, Sets, Maps, Ranges, and Strings conform via their element Seq (`.entries` on Map yields `Seq of Entry<K, V>`). User-defined container types may conform by exposing a `.seq() -> Seq of T` method. Streams are the existing stream type (§4 streams-and-subscribers, extended cross-reference). The atom mailbox is addressed in §8.4.1.
+
+**Transducer of T** is a first-class value that transforms a Reducible of T into another Reducible of T. Transducers compose with `.compose` and apply to a Reducible with `.transduce`.
+
+```elixir
+protocol Reducible of T:
+    accepts transduce(xf: Transducer of T) -> Reducible of T
+    accepts for_each(f: (T) -> Void) -> Void
+    accepts fold(seed: Acc, step: (Acc, T) -> Acc) -> Acc
+    # ... more consumer forms per concrete kind ...
+
+def Transducer of T:
+    # Constructed via leading-dot chain at expression start (see below).
+    accepts compose(other: Transducer of T) -> Transducer of T
+```
+
+**Authoring form, leading-dot chain.** The common authoring surface for Reducibles is the inline dot-chain on a container (`xs.filter(p).map(f).count()`), and the compiler fuses it automatically, users do not reach for explicit Transducer values for the common case. For the edge cases (reuse, mailbox attachment, dynamic composition), a leading-dot chain at expression start IS a Transducer value.
+
+```elixir
+# inline (the common case, compiler fuses)
+xs.filter(p).map(f).take(3).count()
+
+# explicit Transducer value (edge case)
+let xf: Transducer of Int = .filter(x => x > 0).map(x => x * 2).take(3)
+
+xs.transduce(xf).count()                     # applied to a container
+```
+
+**Grammar.** Leading-dot at expression start is reserved for Transducer construction. The chain's element type comes from the surrounding type annotation or application context, same type-direction rule as the leading-dot variant case shorthand (§3.7.2). Permitted methods on a leading-dot chain at v1.0, `.filter(p: (T) -> Bool)`, `.map(f: (T) -> T)`, `.take(n: Int)`, `.drop(n: Int)`. Other names fail to parse with a diagnostic naming the valid set.
+
+**Fusion as an optimization, not a restriction.** When the compiler can see the full composition at a `.transduce(xf)` site (literal chain, or a `let`-bound chain, or a static `.compose` of such), it fuses into a single loop (pull) or xf-block (push), no Transducer value is allocated. When the composition is dynamic (constructed from runtime parts, stored in a field, passed as a method param), it falls back to a runtime Transducer value representation with per-step indirect dispatch. Semantics are identical, only emit shape differs.
+
+**Same-type at v1.0.** `Transducer of T` transforms Ts to Ts. Cross-type `.map(f: T -> U)` stays as a direct container method and does not lift into a Transducer value at v1.0. The Transducer-value cross-type form is strictly additive post-v1.0.
+
+**Two application sites.**
+
+Pull-side.
+
+```elixir
+let xf: Transducer of Int = .filter(x => x > 0).map(x => x * 2).take(3)
+let result: Int = xs.transduce(xf).fold(0, (acc, e) => acc + e)
+```
+
+Push-side, mailbox construction.
+
+```elixir
+def Worker:
+    mailbox: transduce(Debounce(ms: 50))     # atom-wide; applies before arm-match
+    phaseA
+        <: Foo(x) -> phaseB |: x > 0
+            then: body
+```
+
+**No per-arm transducer modifier at v1.0.** The atom-wide mailbox transducer is the sole push-side application site. Per-arm granularity is a strictly additive post-v1.0 extension if use cases surface.
+
+**Container dot-chain is sugar.** The arm-fused chain `xs.filter(p).map(f).take(n).count()` is desugared by the compiler into `xs.transduce(Transducer.filter(p).compose(Transducer.map(f)).compose(Transducer.take(n))).count()` and lowered to the same fused C loop. Both surfaces are legal, the chain is the common form.
+
+**Arm-head is sugar.** The arm head `<: pattern -> target` on an atom body is sugar for `mailbox.filter(pattern-match).first().then(body)` composed with the phase's other arms via a compiler-internal `select_first` combinator. See §3.7 for the sugar expansion rules and §8.4.1 for the mailbox semantics.
+
+**User-defined transducers.** A user type conforms to `Transducer of T` by providing `.init`, `.step`, `.complete` per the Transducer protocol. Built-in filter/map/take/drop values are optimized via static fusion when the compiler can see the chain literal; user-defined transducers go through runtime per-step dispatch.
+
+**Fusion optimization.** When a Transducer value reduces to a literal composition of built-in filter/map/take/drop at a call site, the compiler fuses the pipeline into a single loop (pull) or a single xf-block (push). Dynamic or user-defined transducers fall back to per-step indirect dispatch. The optimization is observable only via trace timing, semantics are identical.
 
 ---
 
@@ -8816,6 +8926,40 @@ async function fetch_and_combine():
 **Scope nesting:** scopes can nest. Inner scope errors propagate to outer scope. Cancellation cascades down.
 
 ### 8.4 State Machines as Synchronization
+
+Every atom carries a **mailbox**, a Reducible of Msg owned by the atom that holds incoming messages (peer sends, self-sends, and stream pulses delivered to the atom). Arm-head syntax (§3.7) is sugar over mailbox consumption. See §8.4.0 below for the mailbox semantics and §3.12 for the Reducible / Transducer types.
+
+#### 8.4.0 Mailbox
+
+The mailbox is a `Queue of Msg` conforming to `Reducible of Msg`. It is atom-owned, push-driven, and infinite (never completes while the atom lives). Three message kinds enter the mailbox.
+
+- **Peer sends.** `peer :> foo(x)` from another atom enqueues `foo(x)` onto `peer`'s mailbox.
+- **Self sends.** `self :> foo(x)` enqueues onto this atom's own mailbox, snapshotting value-typed args at enqueue (§async-send-snapshots-args).
+- **Stream pulses.** When this atom is subscribed to a source stream, each pulse enqueues as a message onto this atom's mailbox.
+
+**Dispatch.** The atom runloop takes one message off its mailbox per iteration and routes it to the current phase's arm pipeline (§3.7). Arm heads filter and match, the first matching arm fires its body and effects the phase transition.
+
+**Mailbox transducer.** An atom may attach an atom-wide transducer at declaration.
+
+```elixir
+def Worker:
+    mailbox: transduce(Debounce(ms: 50))     # atom-wide; applied before arm-match
+    phaseA
+        <: Foo(x) -> phaseB |: x > 0
+            then: body
+```
+
+The transducer applies to every message flowing into the mailbox, before the phase's arm pipeline sees it. Use cases, debounce / throttle / distinct / rate-limit, cross-cutting push-side concerns the atom's semantics should treat uniformly.
+
+**Not user-mutable.** Users do not directly enqueue to or dequeue from the mailbox at the surface. The mailbox is addressable by name for the declaration-site transducer only. All other interaction goes through peer send, self send, or stream subscribe on the source side, and through arm head on the receive side.
+
+**Phase-scoped pipeline.** Each phase of an atom has its own arm pipeline. When a phase transition fires, the next loop iteration uses the new phase's pipeline against the mailbox.
+
+**End phase.** The terminal `end` phase has no arm pipeline. A transition to `end` finalizes the atom. See [[corvid-end-phase-is-sentinel]].
+
+**Behavior-preservation.** The mailbox model is the formalization of today's atom-loop runtime, not a new runtime primitive. Every existing cxc atom compiles to equivalent C under the mailbox framing. The arm-head sugar is the preferred authoring surface.
+
+---
 
 Under §1.9, methods with `requires`/`ensures` on mutable state get atomic check-and-transition semantics. This is the language's primary synchronization mechanism.
 

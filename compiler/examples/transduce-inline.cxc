@@ -1,0 +1,21 @@
+def main:
+    use console: Console
+    -> init
+        xs: List of Int! => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    init -> running
+        # inline transduce with a literal leading-dot chain
+        console.write(xs.transduce(.filter(x => x > 3).map(x => x * 10)).sum().to_string())
+        # single middle
+        console.write(xs.transduce(.filter(x => x > 5)).count().to_string())
+        # take only
+        console.write(xs.transduce(.take(3)).sum().to_string())
+        # drop only
+        console.write(xs.transduce(.drop(5)).sum().to_string())
+        # transduce in the middle of a chain
+        console.write(xs.filter(x => x > 2).transduce(.map(x => x * 10).take(3)).sum().to_string())
+        # transduce then more middles
+        console.write(xs.transduce(.filter(x => x > 3)).take(3).sum().to_string())
+        # stacked middles inside transduce
+        console.write(xs.transduce(.filter(x => x > 2).drop(2).take(3)).sum().to_string())
+        # for_each terminal
+        xs.transduce(.filter(x => x > 7)).for_each(e => console.write("e-" + e.to_string()))
