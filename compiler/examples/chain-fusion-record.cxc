@@ -1,0 +1,41 @@
+def Pt:
+    x: Int!
+    y: Int!
+
+def main:
+    use console: Console
+    -> init
+        pts: List of Pt! => [
+            Pt(x: 1, y: 10),
+            Pt(x: 2, y: 20),
+            Pt(x: 3, y: 30),
+            Pt(x: 4, y: 40),
+            Pt(x: 5, y: 50)
+        ]
+    init -> running
+        # count after filter
+        console.write(pts.filter(p => p.x > 2).count().to_string())
+
+        # first / at after filter — Optional<Pt> coalesces into a Pt literal
+        let hit: Pt = pts.filter(p => p.x == 3).first() ?? Pt(x: 0, y: 0)
+        console.write(hit.x.to_string())
+        console.write(hit.y.to_string())
+
+        let slice_hit: Pt = pts.filter(p => p.y >= 30).at(1) ?? Pt(x: 0, y: 0)
+        console.write(slice_hit.x.to_string())
+
+        # any / all on record predicate
+        let has_big: Bool = pts.any(p => p.y > 45)
+        let all_small: Bool = pts.all(p => p.x < 10)
+        console.write(has_big.to_string())
+        console.write(all_small.to_string())
+
+        # take / drop + count
+        console.write(pts.take(3).count().to_string())
+        console.write(pts.drop(2).count().to_string())
+
+        # fold: records → Int
+        console.write(pts.filter(p => p.x > 1).fold(0, (acc, e) => acc + e.y).to_string())
+
+        # for_each
+        pts.filter(p => p.x > 3).for_each(p => console.write("pt-" + p.x.to_string()))

@@ -3634,11 +3634,15 @@
      :optional-zero — the `{0}` zero-init literal of that Optional.
      :optional-ctor — fn [value-expr] → the `{.present=1, .value=v}`
                        compound literal.
-   Return nil for element types outside the fusion matrix (records,
-   atoms, enums, nested containers). Those keep their un-fused per-
-   method lowerings until a later landing adds struct unbox + NSValue
-   boxing to the fusion path."
-  [elem-name]
+   Returns the primitive matrix for Int / String / Bool directly. For
+   user records, checks `record-env` for POD shape (every field a
+   fixed-width numeric or Bool per `set-supported?`); POD records
+   unbox through a GNU statement-expression that memcpy's the NSValue
+   bytes into a stack local. Non-POD records (object-pointer fields
+   like String or nested records) return nil so fusion falls back to
+   the un-fused path, which routes through existing raw-struct
+   machinery that preserves ARC on object fields."
+  [elem-name ctx]
   (case elem-name
     "Int"    {:tk            :int
               :c-type        "int64_t"
@@ -3661,7 +3665,21 @@
               :optional-zero "(_Cxc_Optional_Bool){0}"
               :optional-ctor (fn [v] (str "(_Cxc_Optional_Bool){.present = 1, "
                                           ".value = " v "}"))}
-    nil))
+    (when (and (contains? (:record-env ctx) elem-name)
+               (map-set-containers/set-supported? elem-name
+                                                   (:record-env ctx)))
+      (let [mangled (->c-safe elem-name)
+            opt-c   (str "_Cxc_Optional_" mangled)]
+        {:tk            {:record elem-name}
+         :c-type        mangled
+         :unbox         (fn [eid]
+                          (str "({ " mangled " __tmp; "
+                               "[(NSValue *)" eid " getValue:&__tmp "
+                               "size:sizeof(" mangled ")]; __tmp; })"))
+         :optional-c    opt-c
+         :optional-zero (str "(" opt-c "){0}")
+         :optional-ctor (fn [v] (str "(" opt-c "){.present = 1, "
+                                     ".value = " v "}"))}))))
 
 (defn- container-receiver
   "If `receiver-ast` is a `List of T` or `Seq of T` whose element type
@@ -3674,7 +3692,7 @@
                     (env/env-lookup ctx :atom-env (:atom target-ty)))
         kind      (:kind info)
         elem      (:element-type info)
-        ei        (when elem (fusion-elem-info elem))]
+        ei        (when elem (fusion-elem-info elem ctx))]
     (when (and (contains? #{:list-container :seq-container} kind)
                ei)
       {:kind kind :element elem :elem-info ei})))
