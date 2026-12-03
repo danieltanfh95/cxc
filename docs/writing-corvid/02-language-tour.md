@@ -373,6 +373,27 @@ cycle 297 is what Seq consults, so every `Seq of T` has a safe
 [hickey-cycle-312-seq-fold-family-plan.md](../decisions/hickey-cycle-312-seq-fold-family-plan.md).
 POD-record support in Seq landed in hickey-cycle-307b.
 
+### Transducers (rarely user-facing)
+
+A **Transducer of T** is a reusable pipeline value. Reach for one when the same filter/map/take chain reappears across two or more sites, or when a chain needs to attach atom-wide at construction. The chain binds on the element type, no source or sink.
+
+```elixir
+# construct a transducer: leading-dot at expression start is a Transducer
+let evens_squared = .filter(x => x % 2 == 0).map(x => x * x)
+
+# apply to any Reducible
+let result = xs.transduce(evens_squared).to_list()
+
+# attach atom-wide at construction
+def Worker:
+    mailbox: transduce(.filter(m => m.priority > 0))
+    ...
+```
+
+Everything from `.filter(p).map(f).take(n)` through `.compose(other)` composes at compile time. The leading-dot form is the user-visible handle; a `Transducer` protocol conformance (`.init` / `.step` / `.complete`) is specified for post-v1.0 user-defined transducers. See [Reducibles and Transducers §3.12](../spec/spec-cxc-v1.0.md) for the full model.
+
+Most programs never need a named transducer value. Chain methods directly on `Seq of T` or on a `List` / `Map` / `Set` field, and the compiler fuses the chain for you. Named transducers earn their place when the same chain appears twice or needs to attach at a mailbox.
+
 ## Bytes
 
 `Bytes` is a first-class value type. A record with primitive / enum /

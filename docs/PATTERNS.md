@@ -1550,12 +1550,13 @@ stream.pipe(debounce(200)).subscribe(update)
 **Cxc**
 
 ```elixir
-# aspirational, see spec §1.11
+active <: mouse.moves |> Debounce(ms: 200) (pos: Position) -> active
+    then: last_pos => pos
 ```
 
 **Note**
 
-Inline transformer chains are specified but unimplemented. cxc specifies transformer composition inside receive glyph source expressions in spec §1.11 and cxc ships plain source subscriptions only. Model each transform stage as one named sub atom today. Forward each emission with an explicit `:>` send inside `then`. Read [§1.11 The atom substrate](spec/spec-cxc-v1.0.md) for the specified chain form.
+Stream combinators compose inside the receive-glyph source expression via `|>` (hickey-cycle-315). The composed transformer attaches at subscription time and applies to every pulse before the arm head sees it. For a reusable chain across multiple arms or an atom-wide mailbox pipeline, lift the chain into a `let xf = .filter(...).map(...)` transducer value and apply via `mailbox: transduce(xf)` at construction (hickey-cycle-316). See [§8.4.0 Mailbox](spec/spec-cxc-v1.0.md) and [§3.12 Reducibles and Transducers](spec/spec-cxc-v1.0.md).
 
 ### Event handler declaration
 
