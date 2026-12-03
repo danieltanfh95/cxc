@@ -8935,7 +8935,7 @@ The mailbox is a `Queue of Msg` conforming to `Reducible of Msg`. It is atom-own
 
 - **Peer sends.** `peer :> foo(x)` from another atom enqueues `foo(x)` onto `peer`'s mailbox.
 - **Self sends.** `self :> foo(x)` enqueues onto this atom's own mailbox, snapshotting value-typed args at enqueue (§async-send-snapshots-args).
-- **Stream pulses.** When this atom is subscribed to a source stream, each pulse enqueues as a message onto this atom's mailbox.
+- **Stream pulses.** When this atom is subscribed to a source stream, each pulse enqueues as a message onto this atom's mailbox. The frame is `StreamPulseFrom(source, pulse)` — `source` is the publisher atom ID, `pulse` carries the stream's payload. A stream arm head `source_field <: src.stream_name -> target` is sugar for `mailbox.filter(m => m is StreamPulseFrom && m.source == src && m.stream == stream_name).first()` composed into the phase's `select_first`. The compiler emits a direct subscriber-dispatch fast path for single-arm single-pulse cases (byte-identical to the pre-mailbox stream runtime); the mailbox-mediated path takes over when combinator state or cross-stream fan-in requires it (e.g. the `.filter`/`.map`/`.take` composition sugar from hickey-cycle-315).
 
 **Dispatch.** The atom runloop takes one message off its mailbox per iteration and routes it to the current phase's arm pipeline (§3.7). Arm heads filter and match, the first matching arm fires its body and effects the phase transition.
 

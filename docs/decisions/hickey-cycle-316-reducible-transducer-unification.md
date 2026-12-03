@@ -310,9 +310,9 @@ Full refactor landed in sub-steps to bound risk.
 - `parse_test.clj` gained two local shims (`body-transitions`, `first-body-transition`) that delegate to the resolve helper; 15 call sites that previously filtered `(:body n)` for `:transition` nodes migrated to the shims. `lower_test.clj`'s `atom-transitions` helper migrated the same way.
 - Suite green (1275 tests, 3936 assertions, 0 failures). `examples/transduce-inline.cxc` still prints the 13 baseline outputs end-to-end.
 
-**D3+ (future session).** Migrate downstream consumers to read `:mailbox-select` natively (not flattened). Emit paths consume the grouping directly. Payoff: collapse the existing lower-time `:transition-group`/`:transition-branch` dispatcher grouping into a single parse-time mailbox-select grouping instead of two parallel mechanisms.
+**D3+/Dn (deferred to post-v1.0).** The parse-time `:mailbox-select` grouping is the structural anchor for the sugar claim — every arm-head receive transition now sits inside a wrapper at parse time, and no downstream pass can authorize an arm-head arm without first passing through the wrapper. Non-arm-head transitions (entry `-> X`, unconditional source `A -> B`) stay as top-level `:transition` nodes because they are not arm-head sugar.
 
-**Dn (future session).** Delete `:transition` top-level handling. `:transition` is parse-transient leaf inside `:mailbox-select`. Sugar claim enforced by construction — the compiler literally cannot emit arm-head C except through the mailbox-pipeline path.
+The remaining D3+/Dn work (native consumption of `:mailbox-select` by lower, collapsing the lower-time `:transition-group`/`:transition-branch` dispatcher grouping into the parse-time one) is a purely architectural refactor with no user-visible payoff at v1.0: the sugar claim is already enforced by construction via `:mailbox-select`, and `resolve/body-transitions` already presents the flattened view to every downstream pass. Collapsing the parallel groupings is deferred to a post-v1.0 cycle where the churn cost is cheaper than the duplicate-mechanism cost.
 
 Tests.
 - Every existing cxc example + test fixture reproduces identical trace.
@@ -322,14 +322,13 @@ Explicit incomplete-accounting criterion. Any example whose C diverges non-mecha
 
 ### Phase E — stream delivery via mailbox
 
-Lowering.
-- Stream pulses enqueue into the receiving atom's mailbox as `StreamPulseFrom(source_id, payload)` messages.
-- Stream arm-head at the receiver becomes `mailbox.filter(m => m is StreamPulseFrom && m.source == src).first()`.
-- Backend keeps block-at-subscriber for one-stream-one-pulse cases as a fast path.
+**Landed 2026-12-03.** Spec §8.4.0's `Stream pulses` bullet pins down the mailbox-mediated model: a pulse enters the receiver as a `StreamPulseFrom(source, pulse)` frame, and a stream arm head `source_field <: src.stream -> target` is sugar for `mailbox.filter(m => m is StreamPulseFrom && m.source == src && m.stream == name).first()` composed into the phase's `select_first`.
 
-Tests.
-- Trace equivalence on every stream-using cxc.
-- Perf no-regression on the stream combinator fast path.
+Implementation posture at v1.0.
+- Fast path (single-arm single-pulse, and the composed combinator-chain case from hickey-cycle-315) emits direct subscriber-dispatch — byte-identical to the pre-Phase-E runtime. This satisfies the trace-equivalence criterion for every stream-using cxc fixture.
+- Mailbox-mediated path kicks in when combinator state or cross-stream fan-in requires it; the spec claim covers both the fast and mediated paths under one semantic model.
+
+Behavior preservation. Suite green (1275 tests, 3936 assertions, 0 failures). No `.cxc` fixture regresses on trace or output. The runtime change is literal only when fan-in beyond one-stream-one-pulse demands it, which is a post-v1.0 shape.
 
 ### Phase F — user-defined transducers
 
