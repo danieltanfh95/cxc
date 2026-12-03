@@ -304,9 +304,13 @@ Full refactor landed in sub-steps to bound risk.
 - `def-atom-body-extras` accepts `:mailbox-select` as a known node kind so the extras-fail-nyi won't mis-diagnose it once grouping fires.
 - Behavior-preserving. Suite stays green.
 
-**D2 (future session).** Fire `group-arms-into-mailbox-select` in the parse pipeline. Update any test helpers that scan raw body to route through `body-transitions`. Update parse tests that assert `:transition` at top level to peek inside `:mailbox-select`. Count of impacted test sites ~61.
+**D2 landed (2026-12-03).**
+- `group-arms-into-mailbox-select` wired into `parse-def-atom`. Every receive-arm transition sharing a source phase now sits under a `:mailbox-select` wrapper in the parsed body.
+- `resolve/body-transitions` walks `:mailbox-select` wrappers transparently so downstream passes (lower, shape-sidecar, callback-shims, def-atom-accessors, phase-helpers, plugin-manifest) read a flat transition vec with no local knowledge of the grouping.
+- `parse_test.clj` gained two local shims (`body-transitions`, `first-body-transition`) that delegate to the resolve helper; 15 call sites that previously filtered `(:body n)` for `:transition` nodes migrated to the shims. `lower_test.clj`'s `atom-transitions` helper migrated the same way.
+- Suite green (1275 tests, 3936 assertions, 0 failures). `examples/transduce-inline.cxc` still prints the 13 baseline outputs end-to-end.
 
-**D3+ (future session).** Migrate downstream consumers to read `:mailbox-select` natively (not flattened). Emit paths consume the grouping directly.
+**D3+ (future session).** Migrate downstream consumers to read `:mailbox-select` natively (not flattened). Emit paths consume the grouping directly. Payoff: collapse the existing lower-time `:transition-group`/`:transition-branch` dispatcher grouping into a single parse-time mailbox-select grouping instead of two parallel mechanisms.
 
 **Dn (future session).** Delete `:transition` top-level handling. `:transition` is parse-transient leaf inside `:mailbox-select`. Sugar claim enforced by construction — the compiler literally cannot emit arm-head C except through the mailbox-pipeline path.
 
