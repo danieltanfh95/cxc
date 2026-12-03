@@ -3157,6 +3157,71 @@
     (update def-node :body
             (fn [body] (mapv transform-item body)))))
 
+(defn group-arms-into-mailbox-select
+  "hickey-cycle-316 Phase D1 (2026-12-03) — group receive-arm
+   transitions by their source phase into `:mailbox-select` wrapper
+   nodes. Spec §3.7 and §8.4.0 state that an arm head `<: pattern
+   -> target |: guard then: body` is sugar over a mailbox pipeline
+   that filters-and-first-matches the atom's incoming mailbox; the
+   grouping captures that structure at the AST level, one
+   `:mailbox-select` per phase.
+
+   Input shape (top-level atom body transition list).
+     [{:node :transition :source A :receive {...} :target B ...}
+      {:node :transition :source A :receive {...} :target C ...}
+      {:node :transition :source A :target D ...}        ; unconditional
+      {:node :transition :source nil :target A ...}      ; entry body
+      {:node :transition :source B :receive {...} ...}]
+
+   Output shape.
+     [{:node :mailbox-select
+       :phase A
+       :arms [{:node :transition :source A :receive {...} ...}
+              {:node :transition :source A :receive {...} ...}]}
+      {:node :transition :source A :target D ...}        ; unchanged
+      {:node :transition :source nil :target A ...}      ; unchanged
+      {:node :mailbox-select
+       :phase B
+       :arms [{:node :transition :source B :receive {...} ...}]}]
+
+   Only transitions carrying a `:receive` and a non-nil `:source` are
+   grouped. Unconditional transitions (`A -> B` with no `<:`) and
+   entry bodies (`-> A`) stay as top-level `:transition` nodes. Order
+   of arms within a phase group preserves source order. Order of
+   top-level body entries preserves the first-arm position for each
+   phase group (so trace rendering order stays stable)."
+  [def-node]
+  (let [body        (:body def-node)
+        receive-txn? (fn [n]
+                       (and (= :transition (:node n))
+                            (:receive n)
+                            (:source n)))
+        new-body    (loop [in body out [] seen #{}]
+                      (if (empty? in)
+                        out
+                        (let [n (first in)]
+                          (cond
+                            (not (receive-txn? n))
+                            (recur (rest in) (conj out n) seen)
+
+                            (contains? seen (:name (:source n)))
+                            (recur (rest in) out seen)
+
+                            :else
+                            (let [phase-name (:name (:source n))
+                                  phase-arms (filterv
+                                              #(and (receive-txn? %)
+                                                    (= phase-name
+                                                       (:name (:source %))))
+                                              body)
+                                  sel        {:node  :mailbox-select
+                                              :phase phase-name
+                                              :arms  phase-arms}]
+                              (recur (rest in)
+                                     (conj out sel)
+                                     (conj seen phase-name)))))))]
+    (assoc def-node :body new-body)))
+
 (defn- expand-bracket-list-arms
   "hickey-cycle-315 — bracket-list arm head desugar.
 

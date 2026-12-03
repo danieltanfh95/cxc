@@ -131,6 +131,25 @@
     :class
     :struct))
 
+(defn body-transitions
+  "hickey-cycle-316 Phase D1 (2026-12-03) — walk an atom body and
+   yield every `:transition` node, flattening `:mailbox-select`
+   wrappers. Public helper so every downstream consumer that used to
+   filter body by `:transition` can migrate to one shared walker
+   that handles both the pre-group and post-group shapes.
+
+   Returns a flat vector in source order: top-level transitions +
+   mailbox-select arms interleaved per the body's original
+   position."
+  [body]
+  (vec (mapcat
+        (fn [n]
+          (cond
+            (= :transition (:node n)) [n]
+            (= :mailbox-select (:node n)) (:arms n)
+            :else nil))
+        body)))
+
 (defn- atom-members
   "Extract every kind of body item from a `def-atom` AST node. Keys
    match the ad-hoc filters spread across `def-atom-transitions` /
@@ -146,7 +165,9 @@
         uses  (first (filter #(= :use-section (:node %)) body))]
     {:data-fields   (vec (:fields dsec))
      :observables   (filterv #(= :observable (:node %)) body)
-     :transitions   (filterv #(= :transition (:node %)) body)
+     ;; hickey-cycle-316 Phase D1 — flatten mailbox-select wrappers
+     ;; via the shared `body-transitions` walker (defined above).
+     :transitions   (body-transitions body)
      :use-caps      (vec (:caps uses))
      :invariants    (filterv #(= :proposition (:node %)) body)
      :handler-decls (filterv #(= :handler-decl (:node %)) body)}))

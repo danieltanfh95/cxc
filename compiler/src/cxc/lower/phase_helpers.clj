@@ -16,6 +16,7 @@
    emission (design §6 — wildcard defaults then specific override)."
   (:require [clojure.string :as str]
             [cxc.diagnostics :refer [fail-user!]]
+            [cxc.resolve :as resolve]
             [cxc.util.io :refer [eprintln]]))
 
 (set! *warn-on-reflection* true)
@@ -111,7 +112,7 @@
    here: it adds an implicit `end` sentinel even when none was declared."
   [main-node]
   (when (and (= :def-atom (:node main-node)) (= "main" (:name main-node)))
-    (let [transitions (filter #(= :transition (:node %)) (:body main-node))
+    (let [transitions (resolve/body-transitions (:body main-node))
           ;; Handler-shaped arms may precede the first phase declaration
           ;; and are removed from the phase list during atom lowering.
           initial (or (some #(when (wildcard-on-enter? %) (:target %)) transitions)

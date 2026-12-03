@@ -921,9 +921,8 @@
                                          (= "main" (:name %)))
                                    top-nodes))
         main-has-message-txn?
-        (boolean (some #(and (= :transition (:node %))
-                             (contains? #{"<:" "<|"} (get-in % [:receive :glyph])))
-                       (:body main-node)))
+        (boolean (some #(contains? #{"<:" "<|"} (get-in % [:receive :glyph]))
+                       (resolve/body-transitions (:body main-node))))
         ;; A use: cap on main brings that atom's lifecycle into main's
         ;; — cascade end + parent-back-ref plumbing require main to be
         ;; a real atom class. Atom-typed data fields on main are
@@ -12029,7 +12028,7 @@
   ;; into C `main()` with no phase-state machinery. Accept any
   ;; initial transition (source implicit — the `-> X` form) rather
   ;; than requiring target == "running".
-  (let [transitions (filter #(= :transition (:node %)) (:body main-node))
+  (let [transitions (resolve/body-transitions (:body main-node))
         initial-txn (first (filter #(= :implicit (get-in % [:source :kind]))
                                    transitions))]
     (when-not initial-txn

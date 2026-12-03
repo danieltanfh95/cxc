@@ -295,10 +295,20 @@ Tests. One cxc file exercising mailbox directly, verifying it produces the same 
 
 ### Phase D — arm-head desugar via mailbox pipeline
 
-Lowering.
-- At post-parse, `<: pattern -> target` becomes `mailbox.transduce(filter-pattern).first().then: ...`.
-- Multi-arm phase becomes `mailbox.select_first([arm_1, arm_2, ...])`.
-- Phase-scoped pipeline binding falls out of lower-atom.
+Full refactor landed in sub-steps to bound risk.
+
+**D1 scaffolding (2026-12-03).**
+- `parse.clj` carries a `group-arms-into-mailbox-select` function that groups receive-arm transitions by source phase into `:mailbox-select` wrappers, but is NOT invoked yet — the pass sits dormant until D2 fires it.
+- `resolve.clj` exposes `body-transitions` helper that flattens either shape (top-level `:transition` or grouped `:mailbox-select`) into a `:transition` vec. Single source of truth for body transition walks.
+- Direct `(filter #(= :transition (:node %)) body)` call sites migrated to `body-transitions`: `lower.clj` (2 sites), `lower/callback_shims.clj`, `lower/def_atom_accessors.clj`, `lower/phase_helpers.clj`, `shape_sidecar.clj`, `plugin_manifest.clj`. Each site now reads body-transitions regardless of grouping.
+- `def-atom-body-extras` accepts `:mailbox-select` as a known node kind so the extras-fail-nyi won't mis-diagnose it once grouping fires.
+- Behavior-preserving. Suite stays green.
+
+**D2 (future session).** Fire `group-arms-into-mailbox-select` in the parse pipeline. Update any test helpers that scan raw body to route through `body-transitions`. Update parse tests that assert `:transition` at top level to peek inside `:mailbox-select`. Count of impacted test sites ~61.
+
+**D3+ (future session).** Migrate downstream consumers to read `:mailbox-select` natively (not flattened). Emit paths consume the grouping directly.
+
+**Dn (future session).** Delete `:transition` top-level handling. `:transition` is parse-transient leaf inside `:mailbox-select`. Sugar claim enforced by construction — the compiler literally cannot emit arm-head C except through the mailbox-pipeline path.
 
 Tests.
 - Every existing cxc example + test fixture reproduces identical trace.

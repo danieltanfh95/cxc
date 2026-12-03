@@ -39,6 +39,7 @@
             [clojure.string    :as str]
             [clojure.walk      :as walk]
             [cxc.diagnostics   :as diag]
+            [cxc.resolve       :as resolve]
             [cxc.util.walk     :refer [tree-nodes]]))
 
 (set! *warn-on-reflection* true)
@@ -898,9 +899,8 @@
   "Return the `:transition` node in atom's body whose receive-msg name
    matches `msg-nm`, or nil."
   [atom-node msg-nm]
-  (first (filter #(and (= :transition (:node %))
-                       (= msg-nm (transition-msg-name %)))
-                 (:body atom-node))))
+  (first (filter #(= msg-nm (transition-msg-name %))
+                 (resolve/body-transitions (:body atom-node)))))
 
 (defn validate-plugin-callbacks!
   "CB-2 (2026-11-02). For each `:callback` foreign entry in `manifest`,

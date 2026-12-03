@@ -23,6 +23,7 @@
    `cxc.lower` composes `collect` and `install-stmts-for-atom` into the
    lowered program's `:callback-shims` slot and the atom's `:init-body`."
   (:require [clojure.string :as str]
+            [cxc.resolve :as resolve]
             [cxc.lower.selectors :refer [objc-method-selector]]
             [cxc.mangle          :refer [->c-safe]]
             [cxc.type-kw         :refer [primitive-c-type]]))
@@ -161,10 +162,9 @@
                                        (= atom-name (:name %)))
                                  top-nodes))
         arm       (when atom-node
-                    (first (filter #(and (= :transition (:node %))
-                                         (= msg-name
-                                            (get-in % [:receive :msg :source :name])))
-                                   (:body atom-node))))]
+                    (first (filter #(= msg-name
+                                       (get-in % [:receive :msg :source :name]))
+                                   (resolve/body-transitions (:body atom-node)))))]
     (when arm
       [arm (or (get-in arm [:receive :msg :payload]) [])])))
 

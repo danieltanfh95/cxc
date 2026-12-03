@@ -10,7 +10,8 @@
    former recognizes handler-collapse transitions, the latter converts
    them to synthetic `:handler-decl` nodes that get folded in with the
    real ones."
-  (:require [cxc.lower.phase-helpers :refer [transition-source]]))
+  (:require [cxc.lower.phase-helpers :refer [transition-source]]
+            [cxc.resolve :as resolve]))
 
 (set! *warn-on-reflection* true)
 
@@ -43,7 +44,9 @@
       :else            nil)))
 
 (defn def-atom-transitions [atom-node]
-  (filterv #(= :transition (:node %)) (:body atom-node)))
+  ;; hickey-cycle-316 Phase D1 — flatten mailbox-select wrappers via
+  ;; shared walker; see cxc.resolve/body-transitions.
+  (resolve/body-transitions (:body atom-node)))
 
 (defn def-atom-observables [atom-node]
   (filterv #(= :observable (:node %)) (:body atom-node)))
@@ -151,6 +154,7 @@
    retired 2026-08-30 with the annotation-grammar-retirement wave.)"
   [atom-node]
   (remove #(#{:data-section :methods-section :transition :observable
+              :mailbox-select
               :proposition :use-section
               :on-nil-section
               :handler-decl :deprecated :field

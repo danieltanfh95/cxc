@@ -136,7 +136,8 @@
       line (assoc :line line))))
 
 (defn- atom-transitions [atom-node]
-  (filterv #(= :transition (:node %)) (:body atom-node)))
+  ;; hickey-cycle-316 Phase D1 — flatten mailbox-select wrappers.
+  (resolve/body-transitions (:body atom-node)))
 
 (defn- atom-observations [atom-node]
   (mapv (fn [o] {:name (:name o) :params (mapv param->entry (or (:params o) []))})
