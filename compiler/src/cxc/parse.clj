@@ -4220,6 +4220,7 @@
                 inject-implicit-entry-transition
                 inject-init-staged-field-decls
                 promote-bound-colon-dash-fields-to-observables
+                group-arms-into-mailbox-select
                 (assoc :inferred-kind :agent))
 
             :else

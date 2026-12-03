@@ -4,6 +4,7 @@
             [cxc.env :as env]
             [cxc.parse :as p]
             [cxc.prelude :as prelude]
+            [cxc.resolve :as resolve]
             [cxc.lower :as lower]
             [cxc.mangle :as mangle]
             cxc.lower.shape-collection
@@ -2772,13 +2773,14 @@ def main:
 
 (defn- atom-transitions
   "Test helper — parse `src` and return the transitions on the first
-   def-atom whose name matches `atom-name`."
+   def-atom whose name matches `atom-name`. Walks through
+   `:mailbox-select` wrappers introduced by hickey-cycle-316 Phase D2."
   [src atom-name]
   (let [prog (p/parse src)
         atom-node (first (filter #(and (= :def-atom (:node %))
                                        (= atom-name (:name %)))
                                  prog))]
-    (filterv #(= :transition (:node %)) (:body atom-node))))
+    (resolve/body-transitions (:body atom-node))))
 
 (deftest l11-companion-synthesized-for-public-message-transition
   (testing "L11 (2026-08-25) — `collect-companion-shapes` synthesizes `<msg>_failed(reason:)` for every message-triggered public transition. Bare `|:` contributes `:invariant-violation` to the reason-type union; `|: as ErrorType(...)` contributes a `:typed` entry with the type name. Runtime delivery is deferred to L12; L11 lands metadata only."

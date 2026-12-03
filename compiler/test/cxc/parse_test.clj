@@ -1,11 +1,24 @@
 (ns cxc.parse-test
   (:require [clojure.test :refer [deftest is testing]]
-            [cxc.parse :as p]))
+            [cxc.parse :as p]
+            [cxc.resolve :as resolve]))
 
 (defn- first-node [source]
   (first (p/parse source)))
 
 (defn- node-kind [n] (:node n))
+
+(defn- body-transitions
+  "hickey-cycle-316 Phase D2 — mirror the production walker so tests
+   stay stable against the parse-time `:mailbox-select` grouping."
+  [body]
+  (resolve/body-transitions body))
+
+(defn- first-body-transition
+  "Return the first `:transition` node in body, walking through
+   `:mailbox-select` wrappers."
+  [body]
+  (first (body-transitions body)))
 
 (defmacro ^:private is-cxc-error
   "Shorthand for `(is (thrown-with-msg? clojure.lang.ExceptionInfo re body))`.
@@ -211,7 +224,7 @@
         |: hp > amount
         then: hp => hp - amount
 ")
-        t (-> n :body first)]
+        t (first-body-transition (:body n))]
     (is (= :transition (:node t)))
     (is (= :phase (get-in t [:source :kind])))
     (is (= "alive" (get-in t [:source :name])))
@@ -329,8 +342,7 @@
     (let [ast (p/parse "def Signal:\n    case red\n    case green\n\ndef main:\n    -> running\n        then:\n            let s: Signal = Signal.red\n            s:\n                <: red: print(1)\n                <: green: print(2)\n                <: *: print(9)\n")
           main-atom (first (filter #(and (= :def-atom (:node %))
                                          (= "main" (:name %))) ast))
-          transition (first (filter #(= :transition (:node %))
-                                    (:body main-atom)))
+          transition (first-body-transition (:body main-atom))
           then-clause (first (filter #(= :then-clause (:node %))
                                      (:body transition)))
           dispatch (first (filter #(= :dispatch (:node %))
@@ -345,8 +357,7 @@
     (let [ast (p/parse "def Signal:\n    case red\n    case green\n\ndef main:\n    -> running\n        then:\n            let s: Signal = Signal.red\n            s:\n                <: red: print(1)\n                <: green: print(2)\n                <: *: print(9)\n")
           main-atom  (first (filter #(and (= :def-atom (:node %))
                                           (= "main" (:name %))) ast))
-          transition (first (filter #(= :transition (:node %))
-                                    (:body main-atom)))
+          transition (first-body-transition (:body main-atom))
           then-clause (first (filter #(= :then-clause (:node %))
                                      (:body transition)))
           dispatch   (first (filter #(= :dispatch (:node %))
@@ -425,7 +436,7 @@
                                     (some (fn [c] (when (= :proposition (:node c))
                                                     (:predicate c)))
                                           (:body t)))
-                                  (filter #(= :transition (:node %)) (:body n))))
+                                  (body-transitions (:body n))))
                           tree)]
       (is (= :chained-cmp (:node prop-expr)))
       (is (= 3 (count (:operands prop-expr))))
@@ -463,7 +474,7 @@ def main:
                                     (some (fn [c] (when (= :proposition (:node c))
                                                     (:predicate c)))
                                           (:body t)))
-                                  (filter #(= :transition (:node %)) (:body n))))
+                                  (body-transitions (:body n))))
                           tree)]
       (is (= :chained-cmp (:node prop-expr)))
       (is (= 4 (count (:operands prop-expr))))
@@ -517,9 +528,8 @@ def main:
         then: n => n + 1
         then: n => n + 2
 ")
-          body (:body (first (filter #(and (= :transition (:node %))
-                                          (= :phase (get-in % [:source :kind])))
-                                    (:body n))))]
+          body (:body (first (filter #(= :phase (get-in % [:source :kind]))
+                                     (body-transitions (:body n)))))]
       (is (= [:proposition :proposition :then-clause :then-clause]
              (mapv :node body))))))
 
@@ -635,7 +645,7 @@ def main:
   (testing "F67 L3 — the migration target `* <: name(args) -> self then: ...` parses as a :transition with wildcard source, wildcard target, and typed :params on the receive-msg (distinguishing it from the payload-destructure `msg{payload}` form)."
     (let [src "def A:\n    n: Int :- 0\n\n    -> running\n\n    * <: tick(msg: Int) -> self\n        then: return n\n"
           atom-node (first-node src)
-          t (last (filter #(= :transition (:node %)) (:body atom-node)))]
+          t (last (body-transitions (:body atom-node)))]
       (is (= :def-atom (:node atom-node)))
       (is (= :wildcard (get-in t [:source :kind])))
       (is (= "self" (:target t)))
@@ -649,7 +659,7 @@ def main:
   (testing "F67 L3 — zero-arg handler-shape `* <: tick() -> self` parses with empty :params (still distinguished from a payload-shape receive)."
     (let [src "def A:\n    n: Int :- 0\n\n    -> running\n\n    * <: tick() -> self\n        then: return n\n"
           atom-node (first-node src)
-          t (last (filter #(= :transition (:node %)) (:body atom-node)))]
+          t (last (body-transitions (:body atom-node)))]
       (is (some? t))
       (is (= :wildcard (get-in t [:source :kind])))
       (is (= "self" (:target t)))
@@ -1063,7 +1073,7 @@ def main:
    the side-effect entries; earlier `do:` clauses folded into it."
   [source]
   (let [main    (first (filter #(= :def-atom (:node %)) (p/parse source)))
-        txn     (first (filter #(= :transition (:node %)) (:body main)))
+        txn     (first (body-transitions (:body main)))
         then-c  (first (filter #(= :then-clause (:node %)) (:body txn)))]
     (:stmts then-c)))
 
@@ -1185,7 +1195,7 @@ def main:
 (deftest f18-l1prime-landing-2-statement-form-let-in-then-clause-lands
   (testing "F18 L1' Landing 2 — the successor shape (statement-form `let x = expr` inside a `then:` clause) parses cleanly. Same visibility scope (bindings visible to subsequent `then:` stmts and field updates); no separate clause-order concern (let-stmt is a statement inside `then:` `:stmts`, not a distinct clause)."
     (let [n (first-node "def X:\n    n: Int :- 0\n\n    -> alive\n\n    alive <: bump -> alive\n        then:\n            let k = 5\n            n => n + k\n")
-          txns (filter #(= :transition (:node %)) (:body n))
+          txns (body-transitions (:body n))
           bump (first (filter #(get-in % [:receive :glyph]) txns))
           then-c (first (filter #(= :then-clause (:node %)) (:body bump)))
           let-stmt (first (filter #(= :let-stmt (:node %)) (:stmts then-c)))]
@@ -1196,7 +1206,7 @@ def main:
 (deftest f18-l1prime-landing-2-statement-form-let-with-type-annotation
   (testing "F18 L1' Landing 2 — statement-form `let name: Type = expr` (with explicit type) is legal alongside the type-inferred `let name = expr`. Both surfaces route through `parse-let-statement` (F18 L1). Verifies the migration path preserves both flavors; the retired sub-block only supported the bare form (`let: k: expr`)."
     (let [n (first-node "def X:\n    n: Int :- 0\n\n    -> alive\n\n    alive <: bump -> alive\n        then:\n            let k: Int = 5\n            n => n + k\n")
-          txns (filter #(= :transition (:node %)) (:body n))
+          txns (body-transitions (:body n))
           bump (first (filter #(get-in % [:receive :glyph]) txns))
           then-c (first (filter #(= :then-clause (:node %)) (:body bump)))
           let-stmt (first (filter #(= :let-stmt (:node %)) (:stmts then-c)))]
@@ -1216,8 +1226,7 @@ def main:
 (deftest f70-i5-parens-payload-parses-as-msg-shape
   (testing "F70 I5 — `(name: Type)` in postfix position (following a dotted source) parses as :msg-shape (payload destructure), not :call. Distinguished from a call by content: first arg value is a bare uppercase ident (a Type) not followed by `(`."
     (let [n (first-node "def A:\n    -> alive\n\n    alive <: input.pressed(key: Int) -> alive\n")
-          t (first (filter #(and (= :transition (:node %))
-                                 (some? (:receive %))) (:body n)))
+          t (first (filter #(some? (:receive %)) (body-transitions (:body n))))
           msg (get-in t [:receive :msg])]
       (is (= [{:name "key" :type {:node :type-ref :name "Int"}}]
              (:payload msg))
@@ -1226,7 +1235,7 @@ def main:
 (deftest f70-i5-parens-call-still-parses-as-call
   (testing "F70 I5 — `(name: value)` in postfix position still parses as :call with kwargs (value is not an uppercase-starting ident, so heuristic doesn't fire)."
     (let [n (first-node "def A:\n    -> alive\n        then: |> self.bump(by: 1)\n")
-          t (first (filter #(= :transition (:node %)) (:body n)))
+          t (first (body-transitions (:body n)))
           then-c (first (:body t))
           emit-stmt (first (:stmts then-c))]
       (is (= :emit (:node emit-stmt)))
@@ -1257,8 +1266,7 @@ def main:
 (deftest f70-i5-parens-payload-parses-typed-payload
   (testing "F70 I5 (Stage 3, 2026-08-20) — canonical parens payload `(name: Type)` on a receive-side transition parses to `{:name :type}` maps under `:payload`. (Renamed from `f70-i5-brace-payload-legacy-still-parses` 2026-08-20: Stage 3 rejects the brace form; the test's input was already migrated to parens; the old name lied about what it tested. Rejection of the brace form is covered by a distinct Stage-3 diagnostic test.)"
     (let [n (first-node "def A:\n    -> alive\n\n    alive <: input.pressed(key: Int) -> alive\n")
-          t (first (filter #(and (= :transition (:node %))
-                                 (some? (:receive %))) (:body n)))
+          t (first (filter #(some? (:receive %)) (body-transitions (:body n))))
           msg (get-in t [:receive :msg])]
       (is (= [{:name "key" :type {:node :type-ref :name "Int"}}]
              (:payload msg))))))
@@ -1266,7 +1274,7 @@ def main:
 (deftest f70-i6-prefix-send-parses
   (testing "F70 I6 — prefix `|> receiver.method(args)` parses as :emit with target=receiver, msg=method, args=args."
     (let [n (first-node "def main:\n    n: Int :- 0\n    -> running\n        then: |> self.bump(by: 1)\n")
-          t (first (filter #(= :transition (:node %)) (:body n)))
+          t (first (body-transitions (:body n)))
           then-c (first (:body t))
           emit-stmt (first (:stmts then-c))]
       (is (= :emit (:node emit-stmt)))
@@ -1279,7 +1287,7 @@ def main:
 (deftest f70-i6-prefix-send-no-args-empty-parens
   (testing "F70 I6 — prefix `|> receiver.method()` with empty parens parses correctly."
     (let [n (first-node "def main:\n    -> running\n        then: |> self.finish()\n")
-          t (first (filter #(= :transition (:node %)) (:body n)))
+          t (first (body-transitions (:body n)))
           then-c (first (:body t))
           emit-stmt (first (:stmts then-c))]
       (is (= :emit (:node emit-stmt)))
@@ -1290,7 +1298,7 @@ def main:
 (deftest f70-i6-prefix-send-under-then-parses
   (testing "F70 I6 (Stage 3, 2026-08-20) — canonical prefix `|> receiver.msg(args)` inside a `then:` clause parses to `:emit`. Duplicate of `f70-i6-prefix-send-parses` above; kept because it exercises the specific `then:` embedding path (versus the standalone-in-block coverage). (Renamed from `f70-i6-binary-send-legacy-still-parses` 2026-08-20: Stage 3 rejects the legacy binary form; the test's input was already migrated to prefix; the old name lied about what it tested. Rejection of the legacy binary form is covered by a distinct Stage-3 diagnostic test.)"
     (let [n (first-node "def main:\n    -> running\n        then: |> self.bump(by: 1)\n")
-          t (first (filter #(= :transition (:node %)) (:body n)))
+          t (first (body-transitions (:body n)))
           then-c (first (:body t))
           emit-stmt (first (:stmts then-c))]
       (is (= :emit (:node emit-stmt)))
@@ -1300,9 +1308,8 @@ def main:
 (deftest f70-i3-then-accepts-sends-and-updates-mixed
   (testing "F70 I3 — `then:` accepts both `<field> => <expr>` updates and arbitrary statements (sends, prints). AST splits into `:updates` and `:stmts` bags."
     (let [n (first-node "def A:\n    n: Int :- 0\n\n    -> alive\n\n    alive <: bump -> alive\n        then:\n            n => n + 1\n            :> notified\n")
-          t (first (filter #(and (= :transition (:node %))
-                                 (= "alive" (get-in % [:source :name])))
-                            (:body n)))
+          t (first (filter #(= "alive" (get-in % [:source :name]))
+                           (body-transitions (:body n))))
           then-c (first (:body t))]
       (is (= :then-clause (:node then-c)))
       (is (= [{:field "n" :expr {:node :binop :op "+"
@@ -1315,9 +1322,8 @@ def main:
 (deftest f70-i3-multi-then-clauses-allowed
   (testing "F70 I3 — multiple `then:` clauses per transition body are allowed (the then: → then: migration produces bodies with multiple then-blocks that merge at lowering)."
     (let [n (first-node "def A:\n    n: Int :- 0\n\n    -> alive\n\n    alive <: bump -> alive\n        then: n => n + 1\n        then: :> notified\n")
-          t (first (filter #(and (= :transition (:node %))
-                                 (= "alive" (get-in % [:source :name])))
-                            (:body n)))
+          t (first (filter #(= "alive" (get-in % [:source :name]))
+                           (body-transitions (:body n))))
           then-cs (filter #(= :then-clause (:node %)) (:body t))]
       (is (= 2 (count then-cs))))))
 
@@ -1355,15 +1361,14 @@ def main:
 (deftest l2a-arm-body-proposition-parses-before-then
   (testing "an arm-body `|:` is an ordered selector before its then clause"
     (let [n    (first-node "def Counter:\n    n: Int :- 0\n\n    ready <: bump(by: Int) -> ready\n        |: by > 0\n        then: n => n + by\n")
-          body (:body (first (filter #(= :transition (:node %)) (:body n))))]
+          body (:body (first (body-transitions (:body n))))]
       (is (= [:proposition :then-clause] (mapv :node body)))
       (is (= "by" (get-in body [0 :predicate :left :name]))))))
 
 (deftest l2a-then-body-proposition-parses-as-post-statement-assertion
   (testing "a `|:` inside then stays in the ordered statement bag at its execution position"
     (let [n      (first-node "def Counter:\n    n: Int :- 0\n\n    ready <: bump(by: Int) -> ready\n        then:\n            let checked = by\n            |: checked > 0\n            n => n + checked\n")
-          clause (first (:body (first (filter #(= :transition (:node %))
-                                             (:body n)))))]
+          clause (first (:body (first-body-transition (:body n))))]
       (is (= :then-clause (:node clause)))
       (is (= [:let-stmt :proposition] (mapv :node (:stmts clause))))
       (is (= "checked" (get-in clause [:stmts 1 :predicate :left :name]))))))
@@ -1715,14 +1720,13 @@ def main:
   (let [top (p/parse source)]
     (some (fn [atom]
             (some (fn [tr]
-                    (when (= :transition (:node tr))
-                      (some (fn [clause]
-                              (when (= :then-clause (:node clause))
-                                (some #(when (and (= :emit (:node %))
-                                                  (contains? % :arms)) %)
-                                      (:stmts clause))))
-                            (:body tr))))
-                  (:body atom)))
+                    (some (fn [clause]
+                            (when (= :then-clause (:node clause))
+                              (some #(when (and (= :emit (:node %))
+                                                (contains? % :arms)) %)
+                                    (:stmts clause))))
+                          (:body tr)))
+                  (body-transitions (:body atom))))
           (filter #(= :def-atom (:node %)) top))))
 
 (deftest track-b1-bare-or-arm-produces-single-nil-pattern-arm
@@ -1835,7 +1839,7 @@ def main:
                              "        |: n < 0 -> idle then: print(\"neg\")\n"
                              "        |: else -> end then: print(\"zero\")\n"))
           main (first (filter #(= "main" (:name %)) root))
-          txns (filterv #(= :transition (:node %)) (:body main))
+          txns (vec (body-transitions (:body main)))
           ;; exclude the `-> idle` entry declaration
           tick-txns (filterv #(= "tick" (get-in % [:receive :msg :source :name])) txns)]
       (is (= 3 (count tick-txns))
@@ -1869,7 +1873,7 @@ def main:
                              "        |:  n > 0 -> idle then: print(\"pos\")\n"
                              "        |?: -> end then: print(\"done\")\n"))
           main (first (filter #(= "main" (:name %)) root))
-          txns (filterv #(= :transition (:node %)) (:body main))
+          txns (vec (body-transitions (:body main)))
           tick-txns (filterv #(= "tick" (get-in % [:receive :msg :source :name])) txns)]
       (is (= 2 (count tick-txns))
           "group with |: guard + |?: fall-through expands to 2 transition nodes")
@@ -1919,7 +1923,7 @@ def main:
                              "    idle <: tick -> end\n"
                              "        then: print(\"bye\")\n"))
           main (first (filter #(= "main" (:name %)) root))
-          txns (filterv #(= :transition (:node %)) (:body main))
+          txns (vec (body-transitions (:body main)))
           tick-txns (filterv #(= "tick" (get-in % [:receive :msg :source :name])) txns)]
       (is (= 1 (count tick-txns)))
       (is (= "idle" (get-in (first tick-txns) [:source :name])))
