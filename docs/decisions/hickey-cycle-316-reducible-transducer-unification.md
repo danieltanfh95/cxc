@@ -177,11 +177,12 @@ A Transducer is a record conforming to the `Transducer` protocol, NOT an atom. R
 
 Built-in transducers (filter/map/take/drop) have minimal runtime representation (lambda + kind tag). When statically resolvable at a `.transduce` site, they're elided entirely to fusion. No runtime object allocated.
 
-### User-defined transducers (step 4, in scope)
+### User-defined transducers (step 4, Phase F.1 shape)
 
-Users author a Transducer by conforming to a protocol.
+> **Landed shape (2026-12-04) differs from the earlier draft below.** The original plan used a generic `protocol Transducer of T` + a parametric `tagged XfResult of T` carrying the kept value inline. Generic records aren't a v1.0 cxc primitive (`of T` is reserved for built-in containers), so Phase F.1 flattened to a non-generic `XfAction` enum alongside the raw kept-value return channel. Users author a Transducer by writing a record with the three method shapes — `seed() :- State`, `step(state: State, x: T) :- T`, `flush(state: State) :- T` — and cxc's structural conformance machinery (§3.4.4, §3.4.5) matches it against the protocol without an explicit `conforms:` declaration. See `examples/user-defined-transducer.cxc` for the shipped shape. The original draft is retained below for the design-history record.
 
 ```cxc
+# ORIGINAL DRAFT — NOT what landed
 protocol Transducer of T:
     init() :- Acc                # per-xf state
     step(acc: Acc, x: T) :- XfResult of T
@@ -193,9 +194,10 @@ tagged XfResult of T:
     done                         # signal end-of-reducible
 ```
 
-Example. User-defined `debounce`.
+Example. User-defined `debounce` (original draft; the shipped equivalent uses the structural `.step` + `XfAction` shape).
 
 ```cxc
+# ORIGINAL DRAFT — NOT what landed
 def Debounce of T(ms: Int):
     conforms: Transducer of T
     last: Int!
@@ -366,7 +368,7 @@ Six open questions carried into the cycle, all resolved during Phases B through 
 
 - [[corvid-no-user-operators]] rules out `|` composition. `.compose` method only.
 - [[corvid-pre-v1-stabilization]] rationalizes landing this before v1.0.
-- [[corvid-no-annotations]] means no decorator on user transducers; conformance is via `conforms: Transducer of T`.
+- [[corvid-no-annotations]] means no decorator on user transducers; the Phase F.1 shape is structural — a record with `seed`/`step`/`flush` method signatures satisfies Transducer without any `conforms:` declaration.
 - [[feedback-check-parser-before-proposing-cxc-feature]] means parse.clj diff lands with each phase.
 - [[feedback-explicit-incomplete-accounting]] means each phase ends with a "what's still incomplete" header.
 - [[corvid-end-phase-is-sentinel]] the atom-loop semantics for terminal phase preserves.
