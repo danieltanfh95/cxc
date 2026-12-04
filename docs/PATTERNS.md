@@ -1556,7 +1556,7 @@ active <: mouse.moves |> Debounce(ms: 200) (pos: Position) -> active
 
 **Note**
 
-Stream combinators compose inside the receive-glyph source expression via `|>` (hickey-cycle-315). The composed transformer attaches at subscription time and applies to every pulse before the arm head sees it. For a reusable chain across multiple arms or an atom-wide mailbox pipeline, lift the chain into a `let xf = .filter(...).map(...)` transducer value and apply via `mailbox: transduce(xf)` at construction (hickey-cycle-316). See [§8.4.0 Mailbox](spec/spec-cxc-v1.0.md) and [§3.12 Reducibles and Transducers](spec/spec-cxc-v1.0.md).
+Stream combinators compose inside the receive-glyph source expression via `|>` (hickey-cycle-315). The composed transformer attaches at subscription time and applies to every pulse before the arm head sees it. For a reusable chain across multiple arms, lift it into a `let xf = .filter(...).map(...)` transducer value and apply via `xs.transduce(xf)` on any Reducible (hickey-cycle-316). The atom-wide `mailbox: transduce(xf)` surface for cross-cutting push-side policies (debounce / throttle / distinct) is specified in §8.4.0 as the forward-compat shape; parser wire-up is post-v1.0. See [§8.4.0 Mailbox](spec/spec-cxc-v1.0.md) and [§3.12 Reducibles and Transducers](spec/spec-cxc-v1.0.md).
 
 ### Event handler declaration
 

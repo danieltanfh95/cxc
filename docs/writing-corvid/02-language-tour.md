@@ -384,7 +384,7 @@ let evens_squared = .filter(x => x % 2 == 0).map(x => x * x)
 # apply to any Reducible
 let result = xs.transduce(evens_squared).to_list()
 
-# attach atom-wide at construction
+# attach atom-wide at construction (post-v1.0 parser wire-up)
 def Worker:
     mailbox: transduce(.filter(m => m.priority > 0))
     ...

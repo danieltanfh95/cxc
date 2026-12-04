@@ -5501,17 +5501,19 @@ let xf: Transducer of Int = .filter(x => x > 0).map(x => x * 2).take(3)
 let result: Int = xs.transduce(xf).fold(0, (acc, e) => acc + e)
 ```
 
-Push-side, mailbox construction.
+Push-side, mailbox construction (post-v1.0 syntax).
 
 ```elixir
 def Worker:
-    mailbox: transduce(Debounce(ms: 50))     # atom-wide; applies before arm-match
+    mailbox: transduce(Debounce(ms: 50))     # post-v1.0; atom-wide, applies before arm-match
     phaseA
         <: Foo(x) -> phaseB |: x > 0
             then: body
 ```
 
-**No per-arm transducer modifier at v1.0.** The atom-wide mailbox transducer is the sole push-side application site. Per-arm granularity is a strictly additive post-v1.0 extension if use cases surface.
+The `mailbox: transduce(xf)` declaration is the agreed forward-compat atom-wide push-side surface; parser wire-up is deferred (§8.4.0). At v1.0 the arm-head sugar plus hickey-cycle-315 stream-combinator chains inside receive-glyph source expressions cover the push-side use cases that have fixtures.
+
+**No per-arm transducer modifier at v1.0.** The atom-wide mailbox transducer is the sole push-side application site (once wired). Per-arm granularity is a strictly additive post-v1.0 extension if use cases surface.
 
 **Container dot-chain is sugar.** The arm-fused chain `xs.filter(p).map(f).take(n).count()` is desugared by the compiler into `xs.transduce(Transducer.filter(p).compose(Transducer.map(f)).compose(Transducer.take(n))).count()` and lowered to the same fused C loop. Both surfaces are legal, the chain is the common form.
 
@@ -8949,17 +8951,17 @@ The mailbox is a `Queue of Msg` conforming to `Reducible of Msg`. It is atom-own
 
 **Dispatch.** The atom runloop takes one message off its mailbox per iteration and routes it to the current phase's arm pipeline (§3.7). Arm heads filter and match, the first matching arm fires its body and effects the phase transition.
 
-**Mailbox transducer.** An atom may attach an atom-wide transducer at declaration.
+**Mailbox transducer (post-v1.0 syntax).** The atom-wide push-side transducer surface is the `mailbox: transduce(xf)` declaration shown below. The syntax is specified so the forward-compat shape is agreed, but the parser wire-up is deferred to a post-v1.0 cycle — the arm-head sugar (§3.7) plus hickey-cycle-315 stream combinator chains cover every v1.0 use case we have actual fixtures for, so the parser surface is not load-bearing at v1.0.
 
 ```elixir
 def Worker:
-    mailbox: transduce(Debounce(ms: 50))     # atom-wide; applied before arm-match
+    mailbox: transduce(Debounce(ms: 50))     # post-v1.0; atom-wide, applied before arm-match
     phaseA
         <: Foo(x) -> phaseB |: x > 0
             then: body
 ```
 
-The transducer applies to every message flowing into the mailbox, before the phase's arm pipeline sees it. Use cases, debounce / throttle / distinct / rate-limit, cross-cutting push-side concerns the atom's semantics should treat uniformly.
+Intended semantics (when the parser surface lands): the transducer applies to every message flowing into the mailbox, before the phase's arm pipeline sees it. Use cases, debounce / throttle / distinct / rate-limit, cross-cutting push-side concerns the atom's semantics should treat uniformly.
 
 **Not user-mutable.** Users do not directly enqueue to or dequeue from the mailbox at the surface. The mailbox is addressable by name for the declaration-site transducer only. All other interaction goes through peer send, self send, or stream subscribe on the source side, and through arm head on the receive side.
 

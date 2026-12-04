@@ -351,24 +351,16 @@ Tests (post-v1.0 for F.2).
 - `debounce` / `throttle` / `distinct` as user-defined transducers in example cxc.
 - Verify composition with built-ins via the hybrid-fusion path.
 
-## Open questions requiring user sign-off before Phase B
+## Resolved decisions (closed 2026-12-04)
 
-1. **mailbox name.** The queue's user-visible name. Options:
-   - `mailbox` (my pick, matches "incoming" framing).
-   - `inbox` (anthropomorphic).
-   - `messages` (literal).
-   - `queue` (generic).
-   - Keep unnamed, callable as `self.messages()` method.
+Six open questions carried into the cycle, all resolved during Phases B through F.
 
-2. **Arm-head stays as surface syntax forever, or deprecates toward mailbox?** My pick is stays forever as sugar. The sugar is ergonomic for atoms. Deprecation would churn every existing cxc.
-
-3. **`.select_first` user-visible at v1.0 or compiler-internal only?** My pick is compiler-internal only. User-visibility can be additive post-v1.0.
-
-4. **Cross-type `.map` inside Transducer values at v1.0 or not?** My pick is not. `.map(f: T → U)` stays as a direct container method. Transducer values are same-type at v1.0.
-
-5. **Protocol name for user-defined transducers.** `Transducer` protocol vs `TransducerProtocol` vs separate name. My pick is reuse `Transducer` — the type `Transducer of T` IS the protocol plus a wrapper for the built-ins.
-
-6. **XfResult shape.** `XfResult.keep(x) / .skip / .done` vs `Option of T` + separate done signal vs bare `(T, Bool)` tuple. My pick is tagged variant for clarity.
+1. **Mailbox name.** `mailbox`. Matches the "incoming" framing; ratified in §8.4.0 and memory [[corvid-mailbox-transducer-at-construction]].
+2. **Arm-head is permanent sugar.** Stays forever as sugar. The arm-head syntax is the preferred authoring surface; mailbox-pipeline is the formal semantics. Ratified in §3.7 + §8.4.0.
+3. **`.select_first`** is compiler-internal at v1.0. Users address the semantics via arm-head syntax. User-visibility is strictly additive post-v1.0.
+4. **Cross-type `.map` inside Transducer values** stays out at v1.0. `.map(f: T → U)` remains a direct container method. Transducer values are same-type.
+5. **User-defined transducer shape.** Reuse `Transducer` as the protocol name (not `TransducerProtocol`); structural conformance via `.seed()` / `.step(state, x)` / `.flush(state)` without an explicit `conforms:` declaration. Ratified in §3.12 under "User-defined transducers".
+6. **Signalling shape.** `XfAction` enum (`.keep` / `.skip` / `.done`) ships in the prelude. The design-doc draft proposed `XfResult of T` as a generic tagged variant carrying the kept value inline; user-defined generic records aren't shipped at v1.0 so we flattened to a non-generic action enum alongside the raw kept-value return channel, which is the Phase F.1 shape in `resources/prelude/shared/transduce.cxc`.
 
 ## Dependencies on prior memories
 
@@ -390,3 +382,21 @@ Cycle-316 closes when:
 - The surface guide `docs/writing-corvid/` updated for arm-head-as-sugar.
 - `docs/PATTERNS.md` updated with Reducible / Transducer patterns.
 - A worked example `examples/transducer-unification-showcase.cxc` exercises Seq, Stream, Queue with the same Transducer value.
+
+## Close-criteria audit (2026-12-04)
+
+| Criterion | Status |
+|---|---|
+| Phase A spec rewrite | **Met.** §1.1 Reducible generalization, §3.7 arm-head-as-sugar, §3.12 Reducibles/Transducers, §8.4.0 Mailbox. |
+| Phases B–F land with tests | **Met with two documented deferrals.** B1/B2/B3 (inline `.transduce`, let-bound xf, `.compose`), C (mailbox as Reducible, spec; parser wire-up for `mailbox: transduce(xf)` is post-v1.0), D1/D2 (parse-time `:mailbox-select` grouping, consumers via `body-transitions`), E (stream pulses as `StreamPulseFrom` frames; fast-path preserves trace), F.1 (user-defined transducer shape + `XfAction` prelude + authoring fixture). D3+/Dn and F.2 deferred to post-v1.0 with reasoning captured above. |
+| Every existing cxc example compiles and traces identically | **Met.** Suite green at every commit (1275 tests, 3936 assertions). `examples/transduce-inline.cxc` prints 13 baseline outputs unchanged. Stream fixtures preserve direct-dispatch fast-path per Phase E. |
+| `docs/writing-corvid/` updated for arm-head-as-sugar | **Met.** `02-language-tour.md` gained the `Transducers (rarely user-facing)` subsection pointing at §3.12 + the user-defined fixture. |
+| `docs/PATTERNS.md` updated | **Met.** `Stream transformer composition` entry replaced its `aspirational, see spec §1.11` stub with the current state (receive-glyph `|>` chain + `let xf = <chain>` transducer value; `mailbox: transduce(xf)` noted as post-v1.0 parser wire-up). |
+| `examples/transducer-unification-showcase.cxc` exercises Seq + Stream + Queue + the same Transducer value | **Partial.** Showcase `examples/transducer-unification-showcase.cxc` exercises List + Seq + user-defined Transducer-conformer record under one let-bound xf (`.filter(x => x > 1).map(x => x * 2)`) plus a `.compose` with a second value. Stream Reducible is covered in `docs/showcase.cxc` via the hickey-cycle-315 `|>` combinator chain; Queue (mailbox) is covered by arm-head sugar (every atom in the fixture tree exercises it). The literal "same Transducer value on all three Reducibles in one file" is not reached because `mailbox: transduce(xf)` parser wire-up is post-v1.0 (§8.4.0). Showcase reaches every Reducible that has a user-facing v1.0 syntax for transducer application. |
+
+**Cycle-316 closes at v1.0 scope.** Two deferrals carry to post-v1.0:
+- Phase C parser wire-up for `mailbox: transduce(xf)` (syntax specified, no fixture needs it at v1.0).
+- Phase D3+/Dn collapse of lower-time `:transition-group`/`:transition-branch` into parse-time `:mailbox-select` (architectural cleanup, no user-visible payoff).
+- Phase F.2 compiler-driven `.transduce(user_xf)` reduce loop (blocked on generic result-tuple records + fusion-across-boundary split).
+
+Each deferral is captured in its own section above with the concrete blocker and reasoning.

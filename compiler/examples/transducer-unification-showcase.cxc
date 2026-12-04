@@ -1,0 +1,54 @@
+# hickey-cycle-316 close showcase — one Transducer value applied across
+# every Reducible shape that works at v1.0.
+#
+# Reducibles exercised:
+#   - List of Int  (pull-driven, direct)
+#   - Seq of Int   (pull-driven, lazy via `.seq()`)
+#   - user record  (Transducer protocol conformer, driven element-by-element)
+#
+# Transducer values exercised:
+#   - leading-dot literal      `.filter(...).map(...)`
+#   - let-bound reuse          `let xf = <chain>`
+#   - `.compose` two values    `xf1.compose(xf2)`
+#   - user-defined             `Doubler` record (Phase F.1 shape)
+#
+# Stream + mailbox Reducibles are covered elsewhere (docs/showcase.cxc
+# for stream `|>` combinator chains; `mailbox: transduce(xf)` is a
+# post-v1.0 parser wire-up per spec §8.4.0).
+#
+# Expected output:
+#   list direct       : 28
+#   list let-reused   : 28
+#   list composed     : 68
+#   seq same xf       : 28
+#   user-defined step : 10
+
+def Doubler:
+    step(state: Int, x: Int) :- Int = x * 2
+    flush(state: Int) :- Int = state
+
+def main:
+    use console: Console
+    -> init
+        xs : List of Int => [1, 2, 3, 4, 5]
+
+    init -> running
+        # 1. leading-dot literal transducer applied via `.transduce`
+        console.write("list direct       : " + xs.transduce(.filter(x => x > 1).map(x => x * 2)).sum().to_string())
+
+        # 2. let-bound transducer reused
+        let xf1 = .filter(x => x > 1).map(x => x * 2)
+        console.write("list let-reused   : " + xs.transduce(xf1).sum().to_string())
+
+        # 3. `.compose` two transducer values
+        let xf2 = .map(x => x + 10)
+        console.write("list composed     : " + xs.transduce(xf1.compose(xf2)).sum().to_string())
+
+        # 4. Seq pivot — same transducer, Seq receiver
+        console.write("seq same xf       : " + xs.seq().transduce(xf1).sum().to_string())
+
+        # 5. user-defined transducer (Phase F.1 record shape) driven
+        #    element-by-element; Phase F.2 compiler-driven `.transduce`
+        #    is post-v1.0.
+        let y = Doubler().step(state: 0, x: 5) ?? -1
+        console.write("user-defined step : " + y.to_string())
