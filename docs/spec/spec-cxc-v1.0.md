@@ -5455,7 +5455,7 @@ cxc has one abstraction for "a producer of values consumed one at a time". A **R
 Reducible of T
   ├── Seq of T        pull-driven, finite or lazy-infinite, side-effect-free
   ├── Stream of T     push-driven, external source (atom's emitted streams, FFI callbacks)
-  └── Queue of T      push-driven, atom-owned (the mailbox, §8.4.1)
+  └── Queue of T      push-driven, atom-owned (the mailbox, §8.4.0)
 ```
 
 Arrays, Sets, Maps, Ranges, and Strings conform via their element Seq (`.entries` on Map yields `Seq of Entry<K, V>`). User-defined container types may conform by exposing a `.seq() -> Seq of T` method. Streams are the existing stream type (§4 streams-and-subscribers, extended cross-reference). The atom mailbox is addressed in §8.4.0.
@@ -8946,7 +8946,7 @@ Every atom carries a **mailbox**, a Reducible of Msg owned by the atom that hold
 
 #### 8.4.0 Mailbox
 
-The mailbox is a `Queue of Msg` conforming to `Reducible of Msg`. It is atom-owned, push-driven, and infinite (never completes while the atom lives). Three message kinds enter the mailbox.
+The mailbox is a `Queue of Msg` conforming to `Reducible of Msg`. `Queue of T` is the conceptual type for the atom-owned push-driven FIFO; it is not a user-declarable type at v1.0 (the surfaced generic containers are `List of T` / `Map of (K, V)` / `Set of T` / `Seq of T` / `Stream of T` / `Ptr of T`). The mailbox materialises on every atom automatically and is addressable only by the `mailbox` name (and by the post-v1.0 `mailbox: transduce(xf)` declaration). The mailbox is atom-owned, push-driven, and infinite (never completes while the atom lives). Three message kinds enter the mailbox.
 
 - **Peer sends.** `peer :> foo(x)` from another atom enqueues `foo(x)` onto `peer`'s mailbox.
 - **Self sends.** `self :> foo(x)` enqueues onto this atom's own mailbox, snapshotting value-typed args at enqueue (§async-send-snapshots-args).
