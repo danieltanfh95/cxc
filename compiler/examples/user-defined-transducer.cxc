@@ -1,0 +1,36 @@
+# hickey-cycle-316 Phase F.1 — user-defined transducer shape at v1.0.
+#
+# `Doubler` is a record conforming structurally to the three-method
+# transducer shape (`.seed()` initial state, `.step(state, x)` fold one
+# element, `.flush(state)` finalise). At v1.0 the user drives the fold
+# element-by-element; the `xs.transduce(user_xf)` compiler-driven loop
+# is the post-v1.0 wire-up. The record shape demonstrated here is the
+# forward-compat target — the same methods will route through the
+# compiler's reduce driver once Phase F.2 lands.
+#
+# The `XfAction` prelude enum (keep / skip / done) is the signalling
+# channel user transducers return; it ships in v1.0 so authors can see
+# the shape, but the compiler-driven `.transduce` loop that consumes it
+# is deferred.
+#
+# Expected output:
+#   step 1 -> 2
+#   step 2 -> 4
+#   step 3 -> 6
+#   flush -> 0
+
+def Doubler:
+    step(state: Int, x: Int) :- Int = x * 2
+    flush(state: Int) :- Int = state
+
+def main:
+    use console: Console
+    -> running
+        let y1 = Doubler().step(state: 0, x: 1) ?? -1
+        let y2 = Doubler().step(state: 0, x: 2) ?? -1
+        let y3 = Doubler().step(state: 0, x: 3) ?? -1
+        let f  = Doubler().flush(state: 0) ?? -1
+        console.write("step 1 -> " + y1.to_string())
+        console.write("step 2 -> " + y2.to_string())
+        console.write("step 3 -> " + y3.to_string())
+        console.write("flush -> " + f.to_string())

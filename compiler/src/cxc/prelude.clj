@@ -91,6 +91,8 @@
       :declarations {:def-atom ["Plugin"]}}
      {:name :os_primitive :kind :shared
       :declarations {:enum ["OsPrimitive"]}}
+     {:name :transduce :kind :shared
+      :declarations {:enum ["XfAction"]}}
      {:name :random :kind :target
       :declarations {:def-atom ["Random"]}}
      {:name :clock :kind :target

@@ -332,17 +332,24 @@ Behavior preservation. Suite green (1275 tests, 3936 assertions, 0 failures). No
 
 ### Phase F — user-defined transducers
 
-Surface.
-- `protocol Transducer of T` with `.init` / `.step` / `.complete`.
-- `XfResult of T` tagged variant with `.keep` / `.skip` / `.done`.
+**Phase F.1 landed 2026-12-04 (spec + stdlib + authoring shape).**
+- Spec §3.12 documents the user-defined transducer surface: a record conforming structurally to `.seed() :- State`, `.step(state: State, x: T) :- T`, `.flush(state: State) :- T` is a Transducer. Element type and state type are picked by the conformer; cxc's existing structural-conformance machinery (§3.4.4, §3.4.5) treats a record with the three matching signatures as a Transducer without an explicit `conforms:` declaration.
+- Prelude `resources/prelude/shared/transduce.cxc` declares the `XfAction` enum (`.keep` / `.skip` / `.done`) as the signalling channel a user transducer returns alongside each element.
+- Authoring fixture `examples/user-defined-transducer.cxc` shows the shape end-to-end: a `Doubler` record with `.step` + `.flush` compiles under current cxc and runs with the user driving the fold element-by-element via `let y = Doubler().step(...)`.
+- Suite stays green (1275 tests, 3936 assertions, 0 failures). No lowering changes; the record + enum ship on existing structural-conformance + prelude paths.
 
-Lowering.
-- User-defined transducers always go through the runtime dispatch path (virtual call per step).
-- Built-in transducers (filter/map/take/drop) keep their static-fusion emit.
+**Phase F.2 deferred to post-v1.0 (runtime `.transduce` driver on user-defined xf).**
 
-Tests.
+The compiler-driven reduce loop that `xs.transduce(user_xf).to_list()` would emit — iterating xs, calling `user_xf.step(state, elem)`, dispatching on the returned `XfAction`, flushing via `user_xf.flush(state)` — is not wired at v1.0. Two concrete blockers would need to co-land first, both of which have v1.0 cost greater than their user value:
+
+1. **Generic result-tuple records.** The `(XfAction, T, State)` return-channel from `.step` wants a named-tuple return type at method signature position, which the F15 grammar parses only at param position today; or a generic record `StepResult of T` carrying `(action, kept, next_state)`, which depends on user-defined generic records that are not shipped at v1.0 (only built-in containers specialise per element type).
+2. **Fusion across the user-defined boundary.** A chain `xs.filter(p).compose(user_xf).map(f).to_list()` wants the built-in `.filter(p)` and `.map(f)` halves to inline-fuse while the user-defined middle dispatches virtually per element. The `peel-middles` splitter would need to stop at the first user-defined xf and emit a hybrid loop, splicing the fused-prelude values into the user-defined `.step` call's argument. Mechanical but adds a second compile-path alongside the existing single-fusion emit.
+
+The Phase F.1 landing gives authors the shape so forward-compat records can be written today. Phase F.2 is a focused post-v1.0 cycle once the two blockers lift — likely simultaneously, since generic result-tuples unblock other use cases (option-like monads, typed error records cross-element).
+
+Tests (post-v1.0 for F.2).
 - `debounce` / `throttle` / `distinct` as user-defined transducers in example cxc.
-- Verify composition with built-ins.
+- Verify composition with built-ins via the hybrid-fusion path.
 
 ## Open questions requiring user sign-off before Phase B
 

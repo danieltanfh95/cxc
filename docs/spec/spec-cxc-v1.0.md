@@ -5517,7 +5517,17 @@ def Worker:
 
 **Arm-head is sugar.** The arm head `<: pattern -> target` on an atom body is sugar for `mailbox.filter(pattern-match).first().then(body)` composed with the phase's other arms via a compiler-internal `select_first` combinator. See §3.7 for the sugar expansion rules and §8.4.1 for the mailbox semantics.
 
-**User-defined transducers.** A user type conforms to `Transducer of T` by providing `.init`, `.step`, `.complete` per the Transducer protocol. Built-in filter/map/take/drop values are optimized via static fusion when the compiler can see the chain literal; user-defined transducers go through runtime per-step dispatch.
+**User-defined transducers.** A user type conforms to `Transducer of T` by providing three structural methods — `seed() :- State` (initial fold state), `step(state: State, x: T) :- T` (transform one element), `flush(state: State) :- T` (finalise any pending element). Element type `T` and state type `State` are picked by the conformer; cxc's structural-conformance machinery (§3.4.4, §3.4.5) treats a record with the three matching signatures as a Transducer without an explicit `conforms:` declaration.
+
+```elixir
+def Doubler:
+    step(state: Int, x: Int) :- Int = x * 2
+    flush(state: Int) :- Int = state
+```
+
+User transducers signal keep / skip / early-termination through the `XfAction` prelude enum (cases `.keep` / `.skip` / `.done`), returned alongside the element from `.step` / `.flush`. At v1.0 the compiler-driven `xs.transduce(user_xf)` reduce loop that consumes the `XfAction` channel is not wired — the user drives the fold explicitly over the element channel. The `.step` / `.flush` method shapes and the `XfAction` enum ship so the forward-compat surface is agreed, and so a user-authored record can already be invoked element-by-element the way `Doubler` is in `examples/user-defined-transducer.cxc`.
+
+Built-in filter/map/take/drop values are optimized via static fusion when the compiler can see the chain literal. The post-v1.0 `.transduce(user_xf)` wire-up falls back to runtime per-step dispatch on user-defined transducers; built-in fusion remains the common path.
 
 **Fusion optimization.** When a Transducer value reduces to a literal composition of built-in filter/map/take/drop at a call site, the compiler fuses the pipeline into a single loop (pull) or a single xf-block (push). Dynamic or user-defined transducers fall back to per-step indirect dispatch. The optimization is observable only via trace timing, semantics are identical.
 

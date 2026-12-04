@@ -1,0 +1,22 @@
+# Prelude — user-defined transducer signalling enum.
+#
+# hickey-cycle-316 Phase F.1 (spec + stdlib surface). A user-authored
+# transducer is a record conforming structurally to the three-method
+# Transducer shape (`.init() :- State`, `.step(state, x) :- StepResult`,
+# `.complete(state) :- StepResult`) where every `.step` / `.complete`
+# return carries an `XfAction` from this enum signalling whether the
+# element is kept, skipped, or terminates the fold.
+#
+# At v1.0 the leading-dot transducer chain (`.filter(p).map(f).take(n)`)
+# plus `.compose` plus let-bound reuse is the ergonomic authoring
+# surface for common cases; see spec §3.12. The user-defined protocol
+# (this enum plus the structural shape) is defined so authors can see
+# the forward-compat target. The `xs.transduce(user_xf)` runtime
+# dispatch that drives user-defined xf values element-by-element is
+# post-v1.0 wire-up and currently fails NYI at lower — the stdlib
+# surface lands first so the shape is agreed before the compiler
+# catches up.
+def XfAction:
+    case keep
+    case skip
+    case done

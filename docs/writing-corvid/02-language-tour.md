@@ -390,7 +390,9 @@ def Worker:
     ...
 ```
 
-Everything from `.filter(p).map(f).take(n)` through `.compose(other)` composes at compile time. The leading-dot form is the user-visible handle; a `Transducer` protocol conformance (`.init` / `.step` / `.complete`) is specified for post-v1.0 user-defined transducers. See [Reducibles and Transducers §3.12](../spec/spec-cxc-v1.0.md) for the full model.
+Everything from `.filter(p).map(f).take(n)` through `.compose(other)` composes at compile time. The leading-dot form is the user-visible handle.
+
+A user record with `.seed()` / `.step(state, x)` / `.flush(state)` structurally conforms to Transducer at v1.0; the `XfAction` prelude enum (`.keep` / `.skip` / `.done`) is the signalling channel a user transducer returns alongside each element. The compiler-driven `xs.transduce(user_xf)` reduce loop that consumes `XfAction` is post-v1.0 wire-up — at v1.0 the user drives the fold element-by-element the way `examples/user-defined-transducer.cxc` does. See [Reducibles and Transducers §3.12](../spec/spec-cxc-v1.0.md) for the full model.
 
 Most programs never need a named transducer value. Chain methods directly on `Seq of T` or on a `List` / `Map` / `Set` field, and the compiler fuses the chain for you. Named transducers earn their place when the same chain appears twice or needs to attach at a mailbox.
 
