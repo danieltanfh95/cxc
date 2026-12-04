@@ -260,7 +260,7 @@ Each phase is a landable commit, suite green at each step.
 
 ### Phase A — spec section rewrite
 
-Rewrite §3.7 to declare arm-head as sugar. Add §3.12 (or similar) introducing Reducible, Transducer. Expand §1.1 to frame the three input kinds under Reducible. Add §8.4.1 for mailbox as atom-owned Queue of T.
+Rewrite §3.7 to declare arm-head as sugar. Add §3.12 (or similar) introducing Reducible, Transducer. Expand §1.1 to frame the three input kinds under Reducible. Add §8.4.0 for mailbox as atom-owned Queue of T.
 
 No compiler change in this phase. Doc-only. Enables the following phases to cite spec rather than invent terms.
 

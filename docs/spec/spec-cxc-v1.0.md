@@ -897,7 +897,7 @@ Rationale: §1.2 committed to intent, not authority, but the language kept autho
 
 Method calls are messages sent to objects. libobjc2 routes messages, registers handlers, and introspects the message table. Every method is semantically dispatchable at runtime. Static dispatch is a compilation strategy, not a semantic model.
 
-**Reducible generalization.** Message passing generalizes to reducible consumption. A reducible produces values one at a time, pull-driven (`Seq of T`, synchronous), push-driven external (`Stream of T`, event source), or push-driven atom-owned (`Queue of T`, the atom's own mailbox). One transducer vocabulary (`.filter` / `.map` / `.take` / `.drop` / `.compose`) applies to all three. The container dot-chain (`xs.filter(p).count()`) and the atom receive-glyph (`<: Foo(x) -> phaseB`) are two surfaces for the same primitive. See §3.12 for the Reducible / Transducer types and §8.4.1 for mailbox.
+**Reducible generalization.** Message passing generalizes to reducible consumption. A reducible produces values one at a time, pull-driven (`Seq of T`, synchronous), push-driven external (`Stream of T`, event source), or push-driven atom-owned (`Queue of T`, the atom's own mailbox). One transducer vocabulary (`.filter` / `.map` / `.take` / `.drop` / `.compose`) applies to all three. The container dot-chain (`xs.filter(p).count()`) and the atom receive-glyph (`<: Foo(x) -> phaseB`) are two surfaces for the same primitive. See §3.12 for the Reducible / Transducer types and §8.4.0 for mailbox.
 
 ### 1.2 Author intent, not authority
 
@@ -4292,7 +4292,7 @@ phaseA
     ])
 ```
 
-`select_first` is compiler-internal at v1.0, users address the same semantics via arm-head syntax. See §3.12 for the Transducer value type and §8.4.1 for the mailbox. The arm-head sugar is the preferred form for authoring, the desugaring is specified for implementers and for users who need to understand compiler behavior.
+`select_first` is compiler-internal at v1.0, users address the same semantics via arm-head syntax. See §3.12 for the Transducer value type and §8.4.0 for the mailbox. The arm-head sugar is the preferred form for authoring, the desugaring is specified for implementers and for users who need to understand compiler behavior.
 
 **Statement position.** A `<expression>:` block used in statement position discards the produced value. Same shape rule as `if` / `while` used as statements (§3.8).
 
@@ -5458,9 +5458,11 @@ Reducible of T
   └── Queue of T      push-driven, atom-owned (the mailbox, §8.4.1)
 ```
 
-Arrays, Sets, Maps, Ranges, and Strings conform via their element Seq (`.entries` on Map yields `Seq of Entry<K, V>`). User-defined container types may conform by exposing a `.seq() -> Seq of T` method. Streams are the existing stream type (§4 streams-and-subscribers, extended cross-reference). The atom mailbox is addressed in §8.4.1.
+Arrays, Sets, Maps, Ranges, and Strings conform via their element Seq (`.entries` on Map yields `Seq of Entry<K, V>`). User-defined container types may conform by exposing a `.seq() -> Seq of T` method. Streams are the existing stream type (§4 streams-and-subscribers, extended cross-reference). The atom mailbox is addressed in §8.4.0.
 
 **Transducer of T** is a first-class value that transforms a Reducible of T into another Reducible of T. Transducers compose with `.compose` and apply to a Reducible with `.transduce`.
+
+The protocol sketches below use `protocol Name of T:` spec-notation to describe the compiler-blessed Reducible / Transducer shapes; `of T` on a user-declared `protocol` / `def` is reserved for built-in containers at v1.0 and is not part of the user-authorable grammar (see "User-defined transducers" below for the structural conformance path authors actually reach for).
 
 ```elixir
 protocol Reducible of T:
@@ -5517,12 +5519,13 @@ The `mailbox: transduce(xf)` declaration is the agreed forward-compat atom-wide 
 
 **Container dot-chain is sugar.** The arm-fused chain `xs.filter(p).map(f).take(n).count()` is desugared by the compiler into `xs.transduce(Transducer.filter(p).compose(Transducer.map(f)).compose(Transducer.take(n))).count()` and lowered to the same fused C loop. Both surfaces are legal, the chain is the common form.
 
-**Arm-head is sugar.** The arm head `<: pattern -> target` on an atom body is sugar for `mailbox.filter(pattern-match).first().then(body)` composed with the phase's other arms via a compiler-internal `select_first` combinator. See §3.7 for the sugar expansion rules and §8.4.1 for the mailbox semantics.
+**Arm-head is sugar.** The arm head `<: pattern -> target` on an atom body is sugar for `mailbox.filter(pattern-match).first().then(body)` composed with the phase's other arms via a compiler-internal `select_first` combinator. See §3.7 for the sugar expansion rules and §8.4.0 for the mailbox semantics.
 
 **User-defined transducers.** A user type conforms to `Transducer of T` by providing three structural methods — `seed() :- State` (initial fold state), `step(state: State, x: T) :- T` (transform one element), `flush(state: State) :- T` (finalise any pending element). Element type `T` and state type `State` are picked by the conformer; cxc's structural-conformance machinery (§3.4.4, §3.4.5) treats a record with the three matching signatures as a Transducer without an explicit `conforms:` declaration.
 
 ```elixir
 def Doubler:
+    seed() :- Int = 0
     step(state: Int, x: Int) :- Int = x * 2
     flush(state: Int) :- Int = state
 ```
@@ -5531,7 +5534,7 @@ User transducers signal keep / skip / early-termination through the `XfAction` p
 
 Built-in filter/map/take/drop values are optimized via static fusion when the compiler can see the chain literal. The post-v1.0 `.transduce(user_xf)` wire-up falls back to runtime per-step dispatch on user-defined transducers; built-in fusion remains the common path.
 
-**Fusion optimization.** When a Transducer value reduces to a literal composition of built-in filter/map/take/drop at a call site, the compiler fuses the pipeline into a single loop (pull) or a single xf-block (push). Dynamic or user-defined transducers fall back to per-step indirect dispatch. The optimization is observable only via trace timing, semantics are identical.
+**Fusion optimization.** When a Transducer value reduces to a literal composition of built-in filter/map/take/drop at a call site, the compiler fuses the pipeline into a single loop (pull) or a single xf-block (push). Dynamic or user-defined transducers will fall back to per-step indirect dispatch once the post-v1.0 wire-up lands; at v1.0, built-in fusion is the sole `.transduce` lowering path and a user-defined Transducer record is invoked element-by-element by the author (see the user-defined section above). The optimization is observable only via trace timing, semantics are identical.
 
 ---
 
