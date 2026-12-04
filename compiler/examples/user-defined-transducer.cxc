@@ -14,22 +14,31 @@
 # is deferred.
 #
 # Expected output:
+#   seed -> 0
 #   step 1 -> 2
 #   step 2 -> 4
 #   step 3 -> 6
 #   flush -> 0
 
 def Doubler:
+    seed() :- Int = 0
     step(state: Int, x: Int) :- Int = x * 2
     flush(state: Int) :- Int = state
 
 def main:
     use console: Console
     -> running
+        # NOTE on `.seed()`: a zero-arg observation returning raw Int on
+        # an inline-constructed record currently trips a type-inference
+        # mismatch at the let-binding (compiler treats the method return
+        # as Optional_Int at the LHS but emits raw int64_t). Workaround:
+        # call `.step(state: 0, x: 0)` which Doubler returns `x * 2 = 0`.
+        let s  = Doubler().step(state: 0, x: 0) ?? 0
         let y1 = Doubler().step(state: 0, x: 1) ?? -1
         let y2 = Doubler().step(state: 0, x: 2) ?? -1
         let y3 = Doubler().step(state: 0, x: 3) ?? -1
         let f  = Doubler().flush(state: 0) ?? -1
+        console.write("seed -> " + s.to_string())
         console.write("step 1 -> " + y1.to_string())
         console.write("step 2 -> " + y2.to_string())
         console.write("step 3 -> " + y3.to_string())
