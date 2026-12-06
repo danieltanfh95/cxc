@@ -519,7 +519,7 @@
 ;; M1c — protocol-defs / protocol-signature->accepts-entry /
 ;; validate-unique-protocol-signatures! moved to cxc.lower.protocol-env.
 
-(declare infer-type rewrite-self-field-refs)
+(declare infer-type rewrite-self-field-refs expr->xf-middles)
 
 (defn- try-infer-type
   "Infer a type-kw for `expr` under `ctx`, or return nil if the
@@ -2011,16 +2011,37 @@
 
       ;; hickey-cycle-316 (2026-12-03) — `.transduce(xf)` on List/Seq.
       ;; Container-preserving method whose xf argument is a Transducer
-      ;; of T (leading-dot literal at v1.0 B1). Lowering handled inside
+      ;; of T (leading-dot literal at v1.0 B1, let-bound chain at B2,
+      ;; `.compose` composition at B3). Lowering handled inside
       ;; `try-fuse-chain` via `peel-middles` splice; infer-type just
       ;; registers the return as the receiver type so outer `.sum()` /
       ;; `.count()` / etc. resolve.
+      ;;
+      ;; Phase F.2 gate (2026-12-06): if the xf argument doesn't resolve
+      ;; to a static Transducer chain, emit a cycle-316-aware diagnostic
+      ;; instead of the generic "method `transduce` not found on atom"
+      ;; miss. Covers the common Phase F.1-era pitfall where an author
+      ;; writes `xs.transduce(user_xf)` on a user-defined Transducer-
+      ;; conformer record (the compiler-driven loop is post-v1.0).
       (and (map? target-ty) (:atom target-ty)
            (contains? #{:list-container :seq-container}
                       (:kind (env/env-lookup ctx :atom-env (:atom target-ty))))
            (= "transduce" method-name)
            (= 1 (count (:args call-node))))
-      target-ty
+      (if (expr->xf-middles (get-in call-node [:args 0 :value]) ctx)
+        target-ty
+        (fail-user! (str "hickey-cycle-316 Phase F.2 — `.transduce(xf)` "
+                         "requires a static Transducer value for `xf` at "
+                         "v1.0 (leading-dot literal `.filter(...).map(...)`, "
+                         "let-bound chain, or `.compose` composition). "
+                         "User-defined Transducer-conformer records are "
+                         "declarable today (Phase F.1 shape) but the "
+                         "compiler-driven `.transduce(user_xf)` reduce "
+                         "loop is post-v1.0 wire-up. At v1.0, drive a "
+                         "user-defined xf element-by-element — see "
+                         "`examples/user-defined-transducer.cxc` for the "
+                         "shape.")
+                    call-node))
 
       ;; hickey-cycle-315 — `.phase()` on any non-container atom returns the
       ;; current phase name as a String. Backed by the @property phase
