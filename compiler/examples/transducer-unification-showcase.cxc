@@ -1,16 +1,20 @@
-# hickey-cycle-316 close showcase — one Transducer value applied across
-# every Reducible shape that works at v1.0.
+# hickey-cycle-316 close showcase — one let-bound Transducer value
+# applied across every Reducible shape that works at v1.0, plus a
+# user-defined Transducer conformer shape.
 #
 # Reducibles exercised:
-#   - List of Int  (pull-driven, direct)
-#   - Seq of Int   (pull-driven, lazy via `.seq()`)
-#   - user record  (Transducer protocol conformer, driven element-by-element)
+#   - List of Int  (pull-driven, direct `.transduce` on receiver)
+#   - Seq of Int   (pull-driven, lazy via `xs.seq().transduce(...)`)
 #
 # Transducer values exercised:
 #   - leading-dot literal      `.filter(...).map(...)`
-#   - let-bound reuse          `let xf = <chain>`
+#   - let-bound reuse          `let xf = <chain>` (same value, three sites)
 #   - `.compose` two values    `xf1.compose(xf2)`
-#   - user-defined             `Doubler` record (Phase F.1 shape)
+#   - user-defined             `Doubler` record (Phase F.1 structural
+#                              conformer, driven element-by-element
+#                              because the compiler-driven
+#                              `.transduce(user_xf)` loop is F.2
+#                              post-v1.0)
 #
 # Stream + mailbox Reducibles are covered elsewhere (docs/showcase.cxc
 # for stream `|>` combinator chains; `mailbox: transduce(xf)` is a

@@ -1,3 +1,7 @@
+# hickey-cycle-316 Phase B — inline `.transduce` + let-bound transducer
+# reuse + `.compose` on `List of Int`. Expected output (13 lines):
+#   490, 5, 6, 40, 120, 15, 18, e-8, e-9, e-10, 490, 90, 4000.
+
 def main:
     use console: Console
     -> init
