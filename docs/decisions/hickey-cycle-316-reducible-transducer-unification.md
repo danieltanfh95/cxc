@@ -285,15 +285,19 @@ Non-goals at v1.0.
 
 ### Phase C — mailbox as named Reducible
 
-Surface.
+**Spec landed 2026-12-02 (§8.4.0); parser wire-up deferred to post-v1.0 (close-out 2026-12-04).**
+
+The semantic model lives in spec §8.4.0 — the mailbox is a `Queue of Msg` conforming to `Reducible of Msg`, atom-owned, push-driven, infinite. The three message kinds (peer sends, self sends, stream pulses as `StreamPulseFrom` frames) that enter it are enumerated. The `mailbox` name itself is addressable in spec notation but is not a v1.0 parser surface — `mailbox: transduce(xf)` at declaration is the agreed forward-compat shape, and probing it today surfaces the parse diagnostic `parse error: expected direct use, field decl, ...`. `Queue of T` is likewise conceptual at v1.0 (the surfaced generic containers are `List of T` / `Map of (K, V)` / `Set of T` / `Seq of T` / `Stream of T` / `Ptr of T`); the mailbox materialises on every atom automatically.
+
+Original aspirational surface (parser post-v1.0).
 - `mailbox: Queue of Msg` reachable by name in atom bodies (expression position).
 - `mailbox.transduce(xf).first().then: body` as a legal arm-shape (in addition to `<: pattern -> target`).
 
-Lowering.
+Original aspirational lowering (parser post-v1.0).
 - No change to the atom-loop runtime. mailbox is a name that resolves to the internal message queue at lower time.
 - `mailbox.transduce.first.then` lowers to the same arm-match machinery as `<: pattern -> target` for the filter-compatible cases.
 
-Tests. One cxc file exercising mailbox directly, verifying it produces the same trace as the arm-head equivalent.
+Why deferred. The arm-head sugar (§3.7, Phase D) plus hickey-cycle-315 `|>` stream combinator chains inside receive-glyph source expressions cover every v1.0 fixture's push-side need. No existing `.cxc` reaches for a user-level `mailbox` expression. Parser wire-up is pure additive post-v1.0, no spec-promise trades on it today.
 
 ### Phase D — arm-head desugar via mailbox pipeline
 
