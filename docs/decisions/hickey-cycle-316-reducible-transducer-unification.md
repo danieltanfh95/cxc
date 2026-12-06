@@ -68,6 +68,8 @@ List conforms to Seq via its existing lazy iteration surface. Map / Set conform 
 
 A Transducer of T is a value that transforms a Reducible of T into another Reducible of T. The common case is that users NEVER write an explicit Transducer value, the inline chain on a container (`xs.filter(p).map(f).count()`) is the authoring form and the compiler fuses. Explicit Transducer surface exists for the edge cases, reuse across multiple sources, mailbox-construction attachment, runtime-dynamic composition.
 
+> **v1.0 surface vs idealized model.** The code blocks in this "The model" section describe the full idealized surface. Some pieces sit post-v1.0: the `Transducer of T` type annotation on a `let` binding (Phase B4), the `mailbox: transduce(xf)` at-construction declaration (Phase C parser wire-up), and the compiler-driven `xs.transduce(user_xf)` loop on user-defined conformers (Phase F.2). See the "Implementation phases" section below for per-phase landed-vs-deferred status, and the "Close-criteria audit" table for the summary.
+
 **Authoring form, leading-dot chain.** A leading-dot chain at expression start IS a Transducer value. Reader sees `.filter(p).map(f).take(n)` and reads "filter, then map, then take". The leading-dot literally denotes "no receiver here, slot in whatever arrives later".
 
 ```cxc
