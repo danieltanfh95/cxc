@@ -28,6 +28,7 @@
 #   user-defined step : 10
 
 def Doubler:
+    seed() :- Int = 0
     step(state: Int, x: Int) :- Int = x * 2
     flush(state: Int) :- Int = state
 

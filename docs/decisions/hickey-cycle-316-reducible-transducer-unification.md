@@ -260,7 +260,7 @@ Each phase is a landable commit, suite green at each step.
 
 ### Phase A — spec section rewrite
 
-Rewrite §3.7 to declare arm-head as sugar. Add §3.12 (or similar) introducing Reducible, Transducer. Expand §1.1 to frame the three input kinds under Reducible. Add §8.4.0 for mailbox as atom-owned Queue of T.
+**Landed 2026-12-02.** §1.1 Reducible generalization paragraph, §3.7 arm-head-as-sugar expansion (with pre-parse desugaring + multi-arm `select_first` example), §3.12 new Reducibles and Transducers section (shape diagram, leading-dot grammar, fusion-as-optimization, same-type rule, two application sites), §8.4.0 new Mailbox subsection (Queue of Msg conforming to Reducible of Msg, three message kinds, StreamPulseFrom frame, fast-path preservation).
 
 No compiler change in this phase. Doc-only. Enables the following phases to cite spec rather than invent terms.
 
