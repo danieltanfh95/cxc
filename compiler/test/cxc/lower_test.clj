@@ -8103,3 +8103,31 @@ def main:
       (is (some? prog) "program compiles cleanly")
       (is (not (str/includes? warnings "escapes its slot binding"))
           "no leak warning when no `=>` aliases the capability"))))
+
+(deftest cycle-316-transduce-static-chain-fuses
+  (testing "hickey-cycle-316 Phase B — `xs.transduce(.filter(...).map(...))` on `List of Int` compiles cleanly and the outer `.sum()` resolves against the inferred container-preserving return type."
+    (is (some?
+         (lower-src+prelude
+          (str "def main:\n"
+               "    -> init\n"
+               "        xs : List of Int => [1, 2, 3]\n"
+               "    init -> running\n"
+               "        then:\n"
+               "            print(xs.transduce(.filter(x => x > 1).map(x => x * 2)).sum())\n"))))))
+
+(deftest cycle-316-transduce-user-xf-deferred-f2-diagnostic
+  (testing "hickey-cycle-316 Phase F.2 gate — `xs.transduce(user_xf)` on a user-defined Transducer-conformer record fails with a Phase F.2-aware diagnostic naming the three static Transducer forms and the user-defined-transducer fixture, rather than the generic method-missing miss on `_Cxc_ListOfInt`."
+    (is-cxc-error
+     #"hickey-cycle-316 Phase F\.2.*static Transducer value.*compiler-driven .* reduce loop is post-v1\.0"
+     (lower-src+prelude
+      (str "def Doubler:\n"
+           "    seed() :- Int = 0\n"
+           "    step(state: Int, x: Int) :- Int = x * 2\n"
+           "    flush(state: Int) :- Int = state\n"
+           "\n"
+           "def main:\n"
+           "    -> init\n"
+           "        xs : List of Int => [1, 2, 3]\n"
+           "    init -> running\n"
+           "        then:\n"
+           "            print(xs.transduce(Doubler()).sum())\n")))))
