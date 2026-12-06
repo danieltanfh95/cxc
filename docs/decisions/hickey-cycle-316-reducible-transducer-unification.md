@@ -172,7 +172,7 @@ The stream's xf-block path stays as a backend emit optimization. Logically the m
 A Transducer is a record conforming to the `Transducer` protocol, NOT an atom. Reasons.
 
 - No identity. Two `.filter(x => x > 0)` values with the same predicate are interchangeable. Atoms have identity, records don't.
-- State threads via acc. Clojure's stateful transducers (`take`, `drop`) hold state in per-application closures. In Corvid, state threads externally via the protocol's `.step(acc, x) -> (acc', result)`. The transducer stays pure.
+- State threads via the protocol-returned state. Clojure's stateful transducers (`take`, `drop`) hold state in per-application closures. In Corvid, state is seeded by `.seed() :- State` and threaded externally through `.step(state, x) :- T` + `.flush(state) :- T`. The transducer record itself stays pure (no instance mutation); the state object is owned by the fold consumer.
 - No message-passing dispatch. `.compose` is a pure function on two values, not an async message.
 
 Built-in transducers (filter/map/take/drop) have minimal runtime representation (lambda + kind tag). When statically resolvable at a `.transduce` site, they're elided entirely to fusion. No runtime object allocated.
