@@ -997,6 +997,18 @@
   (testing "cycle-317-bracket-list-first.cxc — hickey-cycle-317 (2026-12-07): bracket-list arm head composes with `.first()`. Surface: `[f, t].died.first() -> end` exercises the parse-time atom-list lift (`[f, t].died` → `[f.died, t.died]`) and the arm-head combinator chain in one shape. `lift-bracket-list-field-chains` distributes `.died` across sources; `expand-stream-combinators` stores the `.first()` chain on the shared msg; `expand-bracket-list-arms` splits into two single-source arms each carrying the combinator chain. Winner's body fires once, the other arm's subscription is torn down by the `-> end` phase transition. Equivalent output to `stream-combinator-first.cxc` because the race winner is the only arm that dispatches."
     (expect-output "cycle-317-bracket-list-first" "first-arrived\n")))
 
+(deftest end-to-end-cycle-317-bracket-list-refs-first
+  (testing "cycle-317-bracket-list-refs-first.cxc — hickey-cycle-317 (2026-12-07): explicit event-ref bracket-list `[a.fired, b.fired].first() -> end` composes with `.first()`. No parse-time lift fires because the bracket-list elements are already dot-ref expressions, but the same `strip-stream-combinator-chain` + `expand-bracket-list-arms` pipeline runs. Verifies the ref-form and the atom-list form converge at the AST level — both produce N per-source arms carrying a combinator chain."
+    (expect-output "cycle-317-bracket-list-refs-first" "ref-form\n")))
+
+(deftest end-to-end-cycle-317-bracket-list-payload-first
+  (testing "cycle-317-bracket-list-payload-first.cxc — hickey-cycle-317 (2026-12-07): payload destructure `[f, t].fired(v: Int).first() -> end` composes bracket-list + payload + combinator in one chain. Parse-postfix wraps `.fired(v: Int)` as a `:msg-shape` whose target is the dot-of-bracket-list; the lift pass's bottom-up walk distributes `.fired` into the bracket-list sources, leaving `:msg-shape` wrapping the lifted bracket-list. `strip-stream-combinator-chain` strips `.first`; `expand-stream-combinators` sees msg-shape at base and unwraps payload fields onto the arm; `expand-bracket-list-arms` splits the bracket-list, each arm inheriting `v: Int` as `:payload`. Fetcher emits 10, Timer emits 20; winner's payload reaches the arm."
+    (expect-output "cycle-317-bracket-list-payload-first" "10\n")))
+
+(deftest end-to-end-cycle-317-bracket-list-filter-first
+  (testing "cycle-317-bracket-list-filter-first.cxc — hickey-cycle-317 (2026-12-07): bracket-list composes with the full combinator chain `.filter(p).first()`. Source payloads must be structurally uniform for `.filter` to lower under the per-stream typed signature; the lift ensures each lifted source carries the identical `(v: Int)` destructure. Low emits v=3, High emits v=7; `.filter(x => x > 5)` rejects v=3, forwards v=7; `.first()` captures the forwarded event and transitions to end. Exercises all three unification axes: inline atom-list lift, payload destructure, combinator chain of length 2."
+    (expect-output "cycle-317-bracket-list-filter-first" "7\n")))
+
 (deftest end-to-end-cycle-315-stream-combinator-first
   (testing "stream-combinator-first.cxc — hickey-cycle-315: `.first()` at arm-head registers a transducer on the subscription that fires the dispatch once then returns NO to retire itself. Counter emits `:> finished` on terminal transition; main's `.first()` arm fires exactly once, prints `first-arrived`, and transitions to end. Verifies the _CxcXf transducer plumbing (xf map, deferred-removal fanout, subscribe-with-xf) end-to-end."
     (expect-output "stream-combinator-first" "0\n1\n2\ndone\nfirst-arrived\n")))

@@ -1,0 +1,24 @@
+def A:
+    init -> running
+        self :> ping
+    running <: ping -> end
+        :> fired
+
+def B:
+    init -> running
+        self :> ping
+    running <: ping -> end
+        :> fired
+
+def main:
+    use console: Console
+    a: A!
+    b: B!
+
+    -> init
+        a => A()
+        b => B()
+    init -> waiting
+
+    waiting <: [a.fired, b.fired].first() -> end
+        console.write("ref-form")

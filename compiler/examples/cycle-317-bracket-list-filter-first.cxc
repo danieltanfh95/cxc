@@ -1,0 +1,28 @@
+def Low:
+    out: Int!
+    init -> running
+        out => 3
+        self :> stop
+    running <: stop -> end
+        :> fired(v: out)
+
+def High:
+    out: Int!
+    init -> running
+        out => 7
+        self :> stop
+    running <: stop -> end
+        :> fired(v: out)
+
+def main:
+    use console: Console
+    lo: Low!
+    hi: High!
+
+    -> init
+        lo => Low()
+        hi => High()
+    init -> waiting
+
+    waiting <: [lo, hi].fired(v: Int).filter(x => x > 5).first() -> end
+        console.write(v.to_string())

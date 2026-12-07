@@ -1,0 +1,28 @@
+def Fetcher:
+    out: Int!
+    init -> running
+        out => 10
+        self :> stop
+    running <: stop -> end
+        :> fired(v: out)
+
+def Timer:
+    out: Int!
+    init -> running
+        out => 20
+        self :> tick
+    running <: tick -> end
+        :> fired(v: out)
+
+def main:
+    use console: Console
+    f: Fetcher!
+    t: Timer!
+
+    -> init
+        f => Fetcher()
+        t => Timer()
+    init -> waiting
+
+    waiting <: [f, t].fired(v: Int).first() -> end
+        console.write(v.to_string())
