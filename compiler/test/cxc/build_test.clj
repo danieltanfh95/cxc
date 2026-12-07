@@ -993,6 +993,10 @@
   (testing "bracket-list-arm.cxc — hickey-cycle-315: `<: [a.ev, b.ev] -> phase` arm-head expands at post-parse into N single-source transitions sharing the body. Payload destructure is rejected in the parser (payload types may differ across sources); authors discriminate via `.phase()` post-hoc. Two atoms Fetcher and Timer each emit `:> died`; main's `waiting <: [f.died, t.died] -> end` fires on whichever lands first."
     (expect-output "bracket-list-arm" "one-died\n")))
 
+(deftest end-to-end-cycle-317-bracket-list-first
+  (testing "cycle-317-bracket-list-first.cxc — hickey-cycle-317 (2026-12-07): bracket-list arm head composes with `.first()`. Surface: `[f, t].died.first() -> end` exercises the parse-time atom-list lift (`[f, t].died` → `[f.died, t.died]`) and the arm-head combinator chain in one shape. `lift-bracket-list-field-chains` distributes `.died` across sources; `expand-stream-combinators` stores the `.first()` chain on the shared msg; `expand-bracket-list-arms` splits into two single-source arms each carrying the combinator chain. Winner's body fires once, the other arm's subscription is torn down by the `-> end` phase transition. Equivalent output to `stream-combinator-first.cxc` because the race winner is the only arm that dispatches."
+    (expect-output "cycle-317-bracket-list-first" "first-arrived\n")))
+
 (deftest end-to-end-cycle-315-stream-combinator-first
   (testing "stream-combinator-first.cxc — hickey-cycle-315: `.first()` at arm-head registers a transducer on the subscription that fires the dispatch once then returns NO to retire itself. Counter emits `:> finished` on terminal transition; main's `.first()` arm fires exactly once, prints `first-arrived`, and transitions to end. Verifies the _CxcXf transducer plumbing (xf map, deferred-removal fanout, subscribe-with-xf) end-to-end."
     (expect-output "stream-combinator-first" "0\n1\n2\ndone\nfirst-arrived\n")))

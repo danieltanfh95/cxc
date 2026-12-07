@@ -2331,11 +2331,21 @@
     [{:source {:node :wildcard-msg} :payload [] :params nil} (inc pos)]
 
     ;; hickey-cycle-315 — bracket-list arm head: `<: [a.event, b.event] -> phase`.
-    ;; Any listed source firing runs the arm. Payload destructure is not
-    ;; permitted here (payloads differ across sources); discriminate via
-    ;; `.phase()` on the target atoms post-hoc. Post-parse pass
+    ;; Any listed source firing runs the arm. Post-parse pass
     ;; `expand-bracket-list-arms` desugars to one transition per source
     ;; sharing the body.
+    ;;
+    ;; hickey-cycle-317 — the bracket-list is also a legal base for a
+    ;; trailing method/combinator chain. `[a, b].died` and
+    ;; `[a, b].died.first()` reach parse-postfix after `]`; the
+    ;; parse-time lift pass `lift-bracket-list-field-chains` later
+    ;; distributes non-combinator `.ident(args?)` / `.ident(name: Type)`
+    ;; suffixes across sources, and `strip-stream-combinator-chain`
+    ;; handles combinator suffixes (`.first`, `.take`, `.filter`, `.map`)
+    ;; the same way it does for single-source streams. Payload
+    ;; destructure `(name: Type)` reaches here as an msg-shape wrapping
+    ;; a lifted dot; the unwrap below promotes it to the arm's
+    ;; `:payload` field like the `:else` branch does for single sources.
     (at? tokens pos :punct "[")
     (let [[sources p]
           (loop [p (inc pos) acc []]
@@ -2353,7 +2363,13 @@
       (when (< (count sources) 2)
         (fail! tokens pos
                "bracket-list arm head requires at least two sources; use the plain `<: source.event` form for a single source"))
-      [{:source {:node :bracket-list :sources sources} :payload [] :params nil} p])
+      (let [base {:node :bracket-list :sources sources}
+            [expr p] (if (at? tokens p :punct ".")
+                       (parse-postfix tokens p base)
+                       [base p])]
+        (if (= :msg-shape (:node expr))
+          [{:source (:target expr) :payload (:fields expr) :params nil} p]
+          [{:source expr :payload [] :params nil} p])))
 
     ;; F67 L3 — typed-params form: `<ident>(<params>)`.
     ;; F70 I5 — also populate `:payload` so non-handler-shape
@@ -3084,6 +3100,97 @@
 
 (def ^:private stream-combinator-names #{"first" "take" "filter" "map"})
 
+(defn- lift-bracket-list-field-across-sources
+  "hickey-cycle-317 — distribute a non-combinator `.ident(args?)` or
+   `.ident(name: Type)` suffix sitting on a bracket-list arm-head
+   source across the sources. Walks the arm-head source expression
+   bottom-up. Three shapes trigger a lift (`F` is the field name on
+   the dot, required to be outside `stream-combinator-names`):
+
+     (:dot      :target (bracket-list [s1 ...]) :field F)
+       → (bracket-list [(:dot s_i F), ...])
+
+     (:call     :callee (:dot (bracket-list [s1 ...]) F) :args A)
+       → (bracket-list [(:call (:dot s_i F) A), ...])
+
+     (:msg-shape :target (:dot (bracket-list [s1 ...]) F) :fields P)
+       → (bracket-list [(:msg-shape (:dot s_i F) P), ...])
+
+   Combinator calls (`.first/.take/.filter/.map`) stay on the outer
+   bracket-list and are consumed later by
+   `strip-stream-combinator-chain`. The bottom-up walk means
+   `[a, b].died.first()` lifts the innermost `.died` first, leaving
+   the outer `.first()` call wrapping the resulting bracket-list of
+   `.died` dots."
+  [expr]
+  (if-not (map? expr)
+    expr
+    (let [expr (case (:node expr)
+                 :call      (-> expr
+                                (update :callee lift-bracket-list-field-across-sources)
+                                (update :args (partial mapv lift-bracket-list-field-across-sources)))
+                 :dot       (update expr :target lift-bracket-list-field-across-sources)
+                 :msg-shape (update expr :target lift-bracket-list-field-across-sources)
+                 expr)]
+      (cond
+        (and (= :call (:node expr))
+             (= :dot  (:node (:callee expr)))
+             (= :bracket-list (:node (:target (:callee expr))))
+             (not (contains? stream-combinator-names (:field (:callee expr)))))
+        (let [field (:field (:callee expr))
+              args  (:args expr)
+              srcs  (:sources (:target (:callee expr)))]
+          {:node :bracket-list
+           :sources (mapv (fn [s]
+                            {:node   :call
+                             :callee {:node :dot :target s :field field}
+                             :args   args})
+                          srcs)})
+
+        (and (= :msg-shape (:node expr))
+             (= :dot (:node (:target expr)))
+             (= :bracket-list (:node (:target (:target expr))))
+             (not (contains? stream-combinator-names (:field (:target expr)))))
+        (let [field  (:field (:target expr))
+              fields (:fields expr)
+              srcs   (:sources (:target (:target expr)))]
+          {:node :bracket-list
+           :sources (mapv (fn [s]
+                            {:node   :msg-shape
+                             :target {:node :dot :target s :field field}
+                             :fields fields})
+                          srcs)})
+
+        (and (= :dot (:node expr))
+             (= :bracket-list (:node (:target expr)))
+             (not (contains? stream-combinator-names (:field expr))))
+        (let [field (:field expr)
+              srcs  (:sources (:target expr))]
+          {:node :bracket-list
+           :sources (mapv (fn [s]
+                            {:node :dot :target s :field field})
+                          srcs)})
+
+        :else expr))))
+
+(defn- lift-bracket-list-field-chains
+  "hickey-cycle-317 — walk a def-atom body and apply
+   `lift-bracket-list-field-across-sources` to every arm-head receive
+   source. Runs before `expand-stream-combinators` so the combinator
+   chain stripper sees a bracket-list at the base, which then composes
+   with the per-source subscribe path the single-source combinator
+   infrastructure already carries."
+  [def-node]
+  (update def-node :body
+          (fn [body]
+            (mapv (fn [item]
+                    (if (and (= :transition (:node item))
+                             (get-in item [:receive :msg :source]))
+                      (update-in item [:receive :msg :source]
+                                 lift-bracket-list-field-across-sources)
+                      item))
+                  body))))
+
 (defn- strip-stream-combinator-chain
   "Pull off trailing combinator calls on a parsed receive-source
    expression. Returns [base chain] where `base` is the un-combined
@@ -3131,29 +3238,28 @@
                   [base chain] (strip-stream-combinator-chain src)]
               (if (empty? chain)
                 item
-                (do
-                  (when (= :bracket-list (:node base))
-                    (throw (ex-info
-                            (str "hickey-cycle-315: combinator chain on a "
-                                 "bracket-list arm head is rejected at v1.0 "
-                                 "— combinator state would have to be "
-                                 "shared across the expanded per-source "
-                                 "arms, which is a separate cycle. Split "
-                                 "the bracket list into explicit arms "
-                                 "if you need per-source combinators.")
-                            {})))
-                  (let [[true-source payload-fields]
-                        (if (= :msg-shape (:node base))
-                          [(:target base) (:fields base)]
-                          [base nil])
-                        item1 (assoc-in item [:receive :msg :source]
-                                        true-source)
-                        item2 (if payload-fields
-                                (assoc-in item1 [:receive :msg :payload]
-                                          payload-fields)
-                                item1)]
-                    (assoc-in item2 [:receive :msg :combinator-chain]
-                              (vec (reverse chain)))))))))]
+                ;; hickey-cycle-317 — bracket-list + combinator chain is
+                ;; now legal. `expand-bracket-list-arms` splits the
+                ;; bracket-list into N single-source arms AFTER this
+                ;; pass stores `:combinator-chain` on the shared msg;
+                ;; each expanded arm inherits the chain, producing N
+                ;; per-source subscribe sites with their own
+                ;; combinator block. Phase transition on a race arm
+                ;; tears every subscription down, so per-sub state
+                ;; behaves identically to shared state for the common
+                ;; `-> new-phase` case.
+                (let [[true-source payload-fields]
+                      (if (= :msg-shape (:node base))
+                        [(:target base) (:fields base)]
+                        [base nil])
+                      item1 (assoc-in item [:receive :msg :source]
+                                      true-source)
+                      item2 (if payload-fields
+                              (assoc-in item1 [:receive :msg :payload]
+                                        payload-fields)
+                              item1)]
+                  (assoc-in item2 [:receive :msg :combinator-chain]
+                            (vec (reverse chain))))))))]
     (update def-node :body
             (fn [body] (mapv transform-item body)))))
 
@@ -4215,6 +4321,7 @@
                 (seq ctor)
                 queue-cfg)
             (-> raw-def
+                lift-bracket-list-field-chains
                 expand-stream-combinators
                 expand-bracket-list-arms
                 inject-implicit-entry-transition

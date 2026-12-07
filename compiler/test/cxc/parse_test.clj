@@ -2002,3 +2002,44 @@ def main:
       (testing "second `|?:` after a `|?:` is rejected as misordering"
         (is-cxc-error #"must be the terminal arm"
                       (p/parse "def Thing:\n    n: Int! :- 0\n    word :- String!\n        ||: n > 0 : \"a\" |?: \"b\" |?: \"c\"\n"))))))
+
+(deftest hickey-cycle-317-bracket-list-method-lift
+  (testing "hickey-cycle-317 (2026-12-07) — `[a, b].died` at an arm head lifts the `.died` suffix across sources at parse time, producing an AST equivalent to the explicit `[a.died, b.died]` form. `expand-bracket-list-arms` then splits the lifted shape into N single-source transitions sharing the body. Lift kicks in only for non-combinator field names; `.first` / `.take` / `.filter` / `.map` stay on the outer bracket-list and are consumed by `strip-stream-combinator-chain`."
+    (letfn [(arms [src]
+              (let [root  (p/parse src)
+                    main  (first (filter #(= "main" (:name %)) root))]
+                (body-transitions (:body main))))]
+      (testing "`[a, b].died -> end` lifts the `.died` suffix into per-source arms"
+        (let [atoms-shared "def A:\n    init -> end\n        :> died\ndef B:\n    init -> end\n        :> died\n"
+              lifted (arms (str atoms-shared
+                                "def main:\n"
+                                "    a: A!\n    b: B!\n    -> init\n        a => A()\n        b => B()\n    init -> waiting\n"
+                                "    waiting <: [a, b].died -> end\n        1\n"))
+              explicit (arms (str atoms-shared
+                                  "def main:\n"
+                                  "    a: A!\n    b: B!\n    -> init\n        a => A()\n        b => B()\n    init -> waiting\n"
+                                  "    waiting <: [a.died, b.died] -> end\n        1\n"))
+              waiting-arms (fn [as]
+                             (filterv #(= "waiting" (get-in % [:source :name])) as))]
+          (is (= 2 (count (waiting-arms lifted)))
+              "`[a, b].died` desugars to two waiting-sourced arms, one per element")
+          (is (= (mapv #(get-in % [:receive :msg :source])
+                       (waiting-arms lifted))
+                 (mapv #(get-in % [:receive :msg :source])
+                       (waiting-arms explicit)))
+              "lift produces the same per-arm `:source` as the explicit `[a.died, b.died]` form")))
+
+      (testing "`[a, b].died.first() -> end` composes the lift with the combinator chain"
+        (let [atoms-shared "def A:\n    init -> end\n        :> died\ndef B:\n    init -> end\n        :> died\n"
+              lifted (arms (str atoms-shared
+                                "def main:\n"
+                                "    a: A!\n    b: B!\n    -> init\n        a => A()\n        b => B()\n    init -> waiting\n"
+                                "    waiting <: [a, b].died.first() -> end\n        1\n"))
+              waiting-arms (filterv #(= "waiting" (get-in % [:source :name])) lifted)]
+          (is (= 2 (count waiting-arms))
+              "composed arm expands to two per-source arms after the lift")
+          (is (every? (fn [a]
+                        (= [{:name "first" :args []}]
+                           (get-in a [:receive :msg :combinator-chain])))
+                      waiting-arms)
+              "each expanded arm carries the `.first()` combinator chain"))))))

@@ -1,0 +1,24 @@
+def Fetcher:
+    init -> running
+        self :> stop
+    running <: stop -> end
+        :> died
+
+def Timer:
+    init -> running
+        self :> tick
+    running <: tick -> end
+        :> died
+
+def main:
+    use console: Console
+    f: Fetcher!
+    t: Timer!
+
+    -> init
+        f => Fetcher()
+        t => Timer()
+    init -> waiting
+
+    waiting <: [f, t].died.first() -> end
+        console.write("first-arrived")
