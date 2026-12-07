@@ -13,7 +13,7 @@ def Move:
 
 def main:
     use console: Console
-    stack: List of Move!
+    stack => [Move(3, "A", "C", "B")]
 
     top :- Move!
         self.stack.at(self.stack.count() - 1) ?? Move(0, "", "", "")
@@ -21,16 +21,15 @@ def main:
     rest :- List of Move!
         self.stack.slice(0, self.stack.count() - 1)
 
-    -> running
-        stack => [Move(3, "A", "C", "B")]
+    init -> running
         self :> step
 
     running <: step:
         |:  self.stack.count() == 0 -> end
-        |:  self.top.n == 1 -> running
+        |:  self.top.n == 1
             console.write("move " + self.top.src + " -> " + self.top.dst)
             stack => self.rest
             self :> step
-        |?: -> running
+        |?:
             stack => self.rest.append(Move(self.top.n - 1, self.top.via, self.top.dst, self.top.src)).append(Move(1, self.top.src, self.top.dst, self.top.via)).append(Move(self.top.n - 1, self.top.src, self.top.via, self.top.dst))
             self :> step

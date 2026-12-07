@@ -6,13 +6,12 @@
 
 def main:
     use console: Console
-    xs: List of Int
+    xs => [2, 4, 6, 8, 10]
 
     total : Int!   :- self.xs.seq().fold(0, (acc, x) => acc + x)
     mean  : Float! :- (self.total * 1.0) / self.xs.count()
 
     -> init
-        xs => [2, 4, 6, 8, 10]
         self :> start
 
     init <: start -> end

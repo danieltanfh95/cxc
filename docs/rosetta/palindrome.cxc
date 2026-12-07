@@ -6,10 +6,7 @@
 
 def main:
     use console: Console
-    text: String!
-
-    -> init
-        text => "racecar"
+    text => "racecar"
 
     init -> running
         self :> check(0)
@@ -19,5 +16,5 @@ def main:
             console.write("palindrome")
         |:  self.text.code_at(i) != self.text.code_at(self.text.length() - 1 - i) -> end
             console.write("not palindrome")
-        |?: -> running
+        |?:
             self :> check(i + 1)

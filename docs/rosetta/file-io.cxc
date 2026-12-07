@@ -21,12 +21,9 @@ def Pipe(src: ReadFile!, dst: WriteFile!):
 def main:
     use fs: FileSystem
     use console: Console
-    pipe: Pipe
-
-    -> init
-        pipe => Pipe(
-            src: fs.open_read("input.txt"),
-            dst: fs.open_write("output.txt"))
+    pipe => Pipe(
+        src: fs.open_read("input.txt"),
+        dst: fs.open_write("output.txt"))
 
     init -> running
 

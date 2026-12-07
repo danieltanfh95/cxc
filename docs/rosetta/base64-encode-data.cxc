@@ -3,10 +3,7 @@
 def main:
     use fs: FileSystem
     use console: Console
-    src: ReadBytesFile
-
-    -> init
-        src => fs.open_read_bytes("input.bin")
+    src: ReadBytesFile => fs.open_read_bytes("input.bin")
 
     init -> reading
 

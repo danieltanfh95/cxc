@@ -7,35 +7,32 @@
 def main:
     use console: Console
     use random: Random
+    pool:   List of Int! => []
+    result: List of Int! => []
 
-    pool:   List of Int!
-    result: List of Int!
-
-    -> seeding
-        pool   => []
-        result => []
+    init -> seeding
         self :> seed(1)
 
     seeding <: seed(i: Int):
         |:  i > 10 -> shuffling
             self :> step
-        |?: -> seeding
+        |?:
             pool => self.pool.append(i)
             self :> seed(i + 1)
 
     shuffling <: step:
         |:  self.pool.count() == 0 -> printing
             self :> show(0)
-        |?: -> shuffling
+        |?:
             self :> apply_pick(self.pool.at(random.below(self.pool.count()) ?? 0) ?? 0)
 
-    shuffling <: apply_pick(picked: Int!) -> shuffling
+    shuffling <: apply_pick(picked: Int!)
         result => self.result.append(picked)
         pool   => self.pool.filter(x => x != picked)
         self :> step
 
     printing <: show(i: Int):
         |:  i >= self.result.count() -> end
-        |?: -> printing
+        |?:
             console.write((self.result.at(i) ?? 0).to_string())
             self :> show(i + 1)
