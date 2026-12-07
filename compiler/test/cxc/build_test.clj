@@ -1009,6 +1009,14 @@
   (testing "cycle-317-bracket-list-filter-first.cxc — hickey-cycle-317 (2026-12-07): bracket-list composes with the full combinator chain `.filter(p).first()`. Source payloads must be structurally uniform for `.filter` to lower under the per-stream typed signature; the lift ensures each lifted source carries the identical `(v: Int)` destructure. Low emits v=3, High emits v=7; `.filter(x => x > 5)` rejects v=3, forwards v=7; `.first()` captures the forwarded event and transitions to end. Exercises all three unification axes: inline atom-list lift, payload destructure, combinator chain of length 2."
     (expect-output "cycle-317-bracket-list-filter-first" "7\n")))
 
+(deftest end-to-end-cycle-317-heterogeneous-race
+  (testing "cycle-317-heterogeneous-race.cxc — hickey-cycle-317 (2026-12-07): `[p, s].died.first() -> end` composes across sources whose died-emissions have different payload shapes (Producer emits `died(v: Int)`, Sentinel emits bare `died`). The arm head declares no payload, which the lower-side payload-discard path reads as explicit discard: `validate-stream-subscribe` skips the shape-mismatch check when subscriber-declared keys are empty, and the per-source selector + method signature are synthesized from the source's `:stream-payload-index` so dispatch lines up. Verifies the race can still resolve against an atom whose event carries data without forcing every source in the bracket list to agree on payload shape."
+    (expect-output "cycle-317-heterogeneous-race" "heterogeneous-race-done\n")))
+
+(deftest end-to-end-cycle-317-alias-desmuggle
+  (testing "cycle-317-alias-desmuggle.cxc — hickey-cycle-317 (2026-12-07): `alias <name> :- <expr>` in a transition body names the result of an effect so the subsequent `:> emit(k: name)` references a binding rather than nesting the effect inside the emit payload. Pairs with `init -> end` to express the one-shot producer shape (compute, emit, die) in a single transition without a self-send roundtrip and without a retained field. Also verifies that alias bindings survive the cycle-314 D8 phase-chain fuse (construction + terminal transition fold into a single `-> end` body) without tripping the end-wildcard then-updates check (aliases are not field updates)."
+    (expect-output "cycle-317-alias-desmuggle" "got-42\n")))
+
 (deftest end-to-end-cycle-315-stream-combinator-first
   (testing "stream-combinator-first.cxc — hickey-cycle-315: `.first()` at arm-head registers a transducer on the subscription that fires the dispatch once then returns NO to retire itself. Counter emits `:> finished` on terminal transition; main's `.first()` arm fires exactly once, prints `first-arrived`, and transitions to end. Verifies the _CxcXf transducer plumbing (xf map, deferred-removal fanout, subscribe-with-xf) end-to-end."
     (expect-output "stream-combinator-first" "0\n1\n2\ndone\nfirst-arrived\n")))

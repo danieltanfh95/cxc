@@ -9734,7 +9734,13 @@
         ;; companion" cleanly.
         expected-keys (mapv :name (:payload stream))
         got-keys      (mapv :name payload)
-        _            (when (not= expected-keys got-keys)
+        ;; cycle-317 payload-discard: an empty subscriber-declared
+        ;; payload explicitly discards whatever the source emits. The
+        ;; shape-mismatch check applies only when the subscriber bound
+        ;; names, so `[w, t].died.first()` composes with heterogeneous
+        ;; sources whose `died` payloads differ.
+        _            (when (and (seq got-keys)
+                                (not= expected-keys got-keys))
                        (fail-user! (str "receive-glyph payload shape on atom `"
                                        atom-name "` subscribing to `"
                                        source-class "." stream-name
@@ -9764,7 +9770,11 @@
                               t)))))]
     {:source-class source-class
      :stream-name  stream-name
-     :payload      payload}))
+     :payload      payload
+     ;; cycle-317: expose the source's full payload shape so the
+     ;; selector / method signature can match the source's emit when
+     ;; the subscriber discards the payload (empty `payload`).
+     :source-payload (:payload stream)}))
 
 (defn- lower-receive-glyph-transitions
   "Lower every receive-glyph transition on this atom, grouping by
@@ -9817,12 +9827,33 @@
                               stream-name (:stream-name validated)
                               source-class (:source-class validated)
                               payload    (:payload validated)
-                              param-names (mapv :name payload)]
+                              ;; cycle-317: when the subscriber discards
+                              ;; the payload (empty `payload`), the arm
+                              ;; still has to register for the source's
+                              ;; actual selector. Synthesize entries
+                              ;; carrying the source's names + typed-kw
+                              ;; so selector generation + method
+                              ;; signature both line up with the
+                              ;; source's emit shape; the arm body
+                              ;; simply doesn't reference them.
+                              source-typed-idx (get-in (env/env-lookup
+                                                        ctx :atom-env source-class)
+                                                       [:stream-payload-index stream-name])
+                              selector-payload (if (and (empty? payload)
+                                                        (seq (:source-payload validated)))
+                                                 (mapv (fn [p st]
+                                                         {:name (:name p)
+                                                          :type-kw (:type-kw st)
+                                                          :discarded? true})
+                                                       (:source-payload validated)
+                                                       source-typed-idx)
+                                                 payload)
+                              param-names (mapv :name selector-payload)]
                           {:kind          :stream
                            :txn           t
                            :group-key     [:stream source-class stream-name]
                            :selector      (stream-selector source-class stream-name param-names)
-                           :payload       payload
+                           :payload       selector-payload
                            :source-class  source-class
                            :source-field  (:source-field src-info)
                            :stream-name   stream-name
@@ -10001,7 +10032,16 @@
                            user-params (mapv
                                         (fn [p]
                                           {:name   (c-safe-id (:name p))
-                                           :c-type (cxc-type->c (:type p) ctx)
+                                           ;; cycle-317: discarded
+                                           ;; payload entries carry
+                                           ;; :type-kw (pulled from
+                                           ;; source's stream-payload
+                                           ;; index); user-declared
+                                           ;; entries carry :type
+                                           ;; (parsed type node).
+                                           :c-type (if (:type p)
+                                                     (cxc-type->c (:type p) ctx)
+                                                     (type-kw->c-type (:type-kw p) ctx))
                                            ;; F15 L2.c.iii.c.δ — preserve raw :type
                                            ;; so `collect-shapes` on the lowered
                                            ;; :classes discovers any :type-named-tuple

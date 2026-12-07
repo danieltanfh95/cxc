@@ -1,0 +1,20 @@
+def Producer:
+    init -> end
+        :> died(v: 42)
+
+def Sentinel:
+    init -> end
+        :> died
+
+def main:
+    use console: Console
+    p: Producer!
+    s: Sentinel!
+
+    -> init
+        p => Producer()
+        s => Sentinel()
+    init -> waiting
+
+    waiting <: [p, s].died.first() -> end
+        console.write("heterogeneous-race-done")

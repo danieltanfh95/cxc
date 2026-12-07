@@ -1,0 +1,15 @@
+def Producer:
+    init -> end
+        alias v :- 42
+        :> died(n: v)
+
+def main:
+    use console: Console
+    p: Producer!
+
+    -> init
+        p => Producer()
+    init -> waiting
+
+    waiting <: p.died(n: Int) -> end
+        console.write("got-" + n.to_string())
