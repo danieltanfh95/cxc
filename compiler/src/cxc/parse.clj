@@ -1340,31 +1340,54 @@
                                           (parse-expr tokens p2))]
                                     [body p3])
                                   [nil p])
-        [dflt p]      (if bound-default
+        ;; cycle-318 (2026-12-07) — top-level init staging. `name : Type
+        ;; => <expr>` at atom body position collects into an implicit
+        ;; `-> init` transition at fold time (fold-top-level-init-
+        ;; stages). Keeps the cycle-314 shape ("field first appears at
+        ;; its `=>` site, carries the type annotation there") while
+        ;; letting the `-> init` wrapper be elided when every stage is
+        ;; at declaration site. Rejected in ctor-param position: ctor
+        ;; args use `=` defaults, not `=>`.
+        [init-stage-expr p]
+        (if (and (not in-ctor-param?)
+                 (not bound-default)
+                 (at? tokens p :glyph "=>"))
+          (let [[e p2] (parse-expr tokens (inc p))]
+            [e p2])
+          [nil p])
+        [dflt p]      (cond
+                        bound-default
                         [bound-default p-after]
-                        (if (at? tokens p :glyph "=")
-                          (if in-ctor-param?
-                            (let [[e p2] (parse-expr tokens (inc p))]
-                              [e p2])
-                            (fail! tokens p
-                                   (str "`" fname ": " (or (:name ty)
-                                                           (:name (:inner ty))
-                                                           "T")
-                                        " = <value>` field-body "
-                                        "default retires at hickey-cycle-314 "
-                                        "Phase C (2026-11-30). Use `" fname
-                                        " : " (or (:name ty)
-                                                  (:name (:inner ty))
-                                                  "T")
-                                        " :- <value>` for records and "
-                                        "plugin-manifest bodies; move atom "
-                                        "fields into an `-> init` phase as "
-                                        "`" fname " : <T> => <value>` plus a "
-                                        "`init -> <first phase>` chain. See "
-                                        "docs/decisions/hickey-cycle-314-no-equals-no-let-plan.md.")))
-                          [nil p]))
+
+                        init-stage-expr
+                        [nil p]
+
+                        (at? tokens p :glyph "=")
+                        (if in-ctor-param?
+                          (let [[e p2] (parse-expr tokens (inc p))]
+                            [e p2])
+                          (fail! tokens p
+                                 (str "`" fname ": " (or (:name ty)
+                                                         (:name (:inner ty))
+                                                         "T")
+                                      " = <value>` field-body "
+                                      "default retires at hickey-cycle-314 "
+                                      "Phase C (2026-11-30). Use `" fname
+                                      " : " (or (:name ty)
+                                                (:name (:inner ty))
+                                                "T")
+                                      " :- <value>` for records and "
+                                      "plugin-manifest bodies; move atom "
+                                      "fields into an `-> init` phase as "
+                                      "`" fname " : <T> => <value>` plus a "
+                                      "`init -> <first phase>` chain. See "
+                                      "docs/decisions/hickey-cycle-314-no-equals-no-let-plan.md.")))
+
+                        :else [nil p])
         base-field    (cond-> {:node :field :name fname :type ty :default dflt}
-                        bound-default (assoc :bound-by-colon-dash true))]
+                        bound-default   (assoc :bound-by-colon-dash true)
+                        init-stage-expr (assoc :init-staged true
+                                               :init-expr init-stage-expr))]
     [(cond-> base-field
        modifier (assoc :modifier modifier)) p])))
 
@@ -3552,6 +3575,77 @@
             new-body (vec (concat prefix [new-dsec] observables after-dsec))]
         (assoc def-node :body new-body)))))
 
+(defn- fold-top-level-init-stages
+  "cycle-318 (2026-12-07) — collect top-level `:field` nodes bearing
+   `:init-staged true` (parsed from `name : Type => <expr>` at atom
+   body top level) into an implicit `-> init` transition's
+   `:then-clause :updates`. Pairs with cycle-314 D3 (`name : Type =>
+   <value>` is the staging shape); the wrapper `-> init` becomes
+   optional when every stage lives at declaration site.
+
+   Rules:
+   - If no init-staged fields exist, body is unchanged.
+   - If a `-> init` transition exists (source :implicit, target
+     \"init\", no receive), the collected updates are PREPENDED to
+     that transition's first `:then-clause`. A then-clause is created
+     if the transition's body has none.
+   - If no `-> init` exists, a synthetic one is inserted at the
+     position of the first init-staged field.
+   - Fields are stripped of their `:init-staged` + `:init-expr` slots
+     after lifting; downstream reads them as plain schema entries."
+  [body]
+  (let [staged-fields (filterv #(and (= :field (:node %))
+                                     (:init-staged %))
+                               body)]
+    (if (empty? staged-fields)
+      body
+      (let [updates (mapv (fn [f]
+                            {:field (:name f)
+                             :type  (:type f)
+                             :expr  (:init-expr f)
+                             :introduces-field? true})
+                          staged-fields)
+            strip   (fn [n]
+                      (if (and (= :field (:node n)) (:init-staged n))
+                        (dissoc n :init-staged :init-expr)
+                        n))
+            init-txn? (fn [n]
+                        (and (= :transition (:node n))
+                             (= :implicit (get-in n [:source :kind]))
+                             (nil? (:receive n))
+                             (= "init" (:target n))))
+            has-init? (some init-txn? body)]
+        (if has-init?
+          (mapv (fn [n]
+                  (cond
+                    (init-txn? n)
+                    (let [b (vec (:body n))
+                          tc-idx (some (fn [[i x]]
+                                         (when (= :then-clause (:node x)) i))
+                                       (map-indexed vector b))]
+                      (if tc-idx
+                        (let [tc (nth b tc-idx)
+                              tc' (update tc :updates #(into (vec updates) (vec %)))]
+                          (assoc n :body (assoc b tc-idx tc')))
+                        (let [tc {:node :then-clause :updates updates :stmts []}]
+                          (assoc n :body (into [tc] b)))))
+
+                    :else (strip n)))
+                body)
+          (let [stripped (mapv strip body)
+                first-idx (some (fn [[i n]]
+                                  (when (and (= :field (:node n)) (contains? (set (map :name staged-fields)) (:name n))) i))
+                                (map-indexed vector stripped))
+                synth-init {:node :transition
+                            :source {:kind :implicit}
+                            :receive nil
+                            :target "init"
+                            :body [{:node :then-clause :updates updates :stmts []}]
+                            :src-line 0}]
+            (into (subvec stripped 0 (inc first-idx))
+                  (into [synth-init]
+                        (subvec stripped (inc first-idx))))))))))
+
 (defn- fold-top-level-fields
   "F67 L5 — after parsing an atom/record body containing individual
    `:field` nodes (Proposal D top-level surface), gather them into a
@@ -4285,6 +4379,7 @@
                (fail! tokens p "expected direct use (`use name: Type`), field decl (`name: Type [= default]`), own-line `|:` proposition, on_nil:, observable/signature (`name[(args)] :- expr-or-type`), async signature (`<: name(args)`), `foreign \"libname\":` block, or transition inside def-atom body"))))
           folded  (-> body
                       fold-direct-use-lines
+                      fold-top-level-init-stages
                       fold-top-level-fields
                       fold-transition-groups)
           raw-def (cond-> {:node :def-atom :name name :ctor-params ctor
