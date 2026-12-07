@@ -2813,18 +2813,23 @@
                   elvis? [nil p]
                   else?  [nil (inc p)]
                   :else  (parse-expr tokens p))
-                [_ p]    (expect tokens p :glyph "->")
+                ;; cycle-318 (2026-12-07) — implicit self-target on
+                ;; grouped arms. `|: guard body` with no `->` stays in
+                ;; the enclosing source phase. Same rule as ungrouped.
                 [target p]
-                (cond
-                  (at? tokens p :kw "self") ["self" (inc p)]
-                  (at? tokens p :glyph "*")
-                  (fail! tokens p
-                         (str "transition target `*` is retired 2026-08-26 "
-                              "(wildcard unification). Rewrite `-> *` as `-> self`."))
-                  (at? tokens p :ident) [(t-value (peek-tok tokens p)) (inc p)]
-                  :else (fail! tokens p
-                               (str "expected target phase or `self` after `->` "
-                                    "in grouped transition arm")))
+                (if (not (at? tokens p :glyph "->"))
+                  ["self" p]
+                  (let [[_ p] (expect tokens p :glyph "->")]
+                    (cond
+                      (at? tokens p :kw "self") ["self" (inc p)]
+                      (at? tokens p :glyph "*")
+                      (fail! tokens p
+                             (str "transition target `*` is retired 2026-08-26 "
+                                  "(wildcard unification). Rewrite `-> *` as `-> self`."))
+                      (at? tokens p :ident) [(t-value (peek-tok tokens p)) (inc p)]
+                      :else (fail! tokens p
+                                   (str "expected target phase or `self` after `->` "
+                                        "in grouped transition arm")))))
                 [body p] (parse-transition-body tokens p)
                 body-with-guard
                 (if guard
@@ -2891,7 +2896,18 @@
   [tokens pos]
   (let [entry-line (t-line (peek-tok tokens pos))
         [source receive p] (parse-source-and-receive tokens pos)
-        p (skip-newlines tokens p)]              ; allow newline before -> or :
+        ;; cycle-318: don't skip newlines unconditionally — the newline
+        ;; before an indented body must survive to open the implicit-
+        ;; self arm (`source <: msg` + newline + indent + body).
+        ;; Peek past newlines locally to spot `->` or grouped `:`; if
+        ;; neither is there, keep `p` pointed at the pre-skip position
+        ;; so the body parser sees `:newline :indent`.
+        p-peek (skip-newlines tokens p)
+        header-across-newline? (or (at? tokens p-peek :glyph "->")
+                                   (and (at? tokens p-peek :punct ":")
+                                        (at? tokens (inc p-peek) :newline)
+                                        (at? tokens (+ p-peek 2) :indent)))
+        p (if header-across-newline? p-peek p)]
     (cond
       ;; D — grouped-arm header.
       (and receive
@@ -2907,26 +2923,37 @@
   "Body of the pre-D parse-transition path, factored out so parse-
    transition can dispatch between ungrouped and grouped forms."
   [tokens pos source receive entry-line p]
-  (let [[_ p]      (expect tokens p :glyph "->")
-        [target p] (cond
-                     ;; `self` target = no phase change (stay in
-                     ;; whatever phase matched at source). 2026-08-26
-                     ;; wildcard unification retired `-> *` since target
-                     ;; `*` wasn't wildcard-semantics — it was self-
-                     ;; reference. Handler-shape (`* <: msg(args) -> self`)
-                     ;; detection at lower now checks target = "self".
-                     (at? tokens p :kw "self") ["self" (inc p)]
+  (let [;; cycle-318 (2026-12-07) — implicit self-target on receive arms.
+        ;; `source <: msg` with no `->` stays in the source phase. Matches
+        ;; the project direction of cycle-310 (implicit self for method
+        ;; calls) + cycle-311 (send-target inference): drop the mark when
+        ;; context fixes the meaning. Only applies when there's a receive
+        ;; (a receive-less `->` entry or phase-chain still needs the
+        ;; arrow to carry the target).
+        implicit-self? (and receive (not (at? tokens p :glyph "->")))
+        [target p]
+        (if implicit-self?
+          ["self" p]
+          (let [[_ p]      (expect tokens p :glyph "->")]
+            (cond
+              ;; `self` target = no phase change (stay in
+              ;; whatever phase matched at source). 2026-08-26
+              ;; wildcard unification retired `-> *` since target
+              ;; `*` wasn't wildcard-semantics — it was self-
+              ;; reference. Handler-shape (`* <: msg(args) -> self`)
+              ;; detection at lower now checks target = "self".
+              (at? tokens p :kw "self") ["self" (inc p)]
 
-                     ;; Retired form: `-> *` target. Migration hint.
-                     (at? tokens p :glyph "*")
-                     (fail! tokens p
-                            (str "transition target `*` is retired 2026-08-26 "
-                                 "(target-`*` meant self-reference, not "
-                                 "wildcard — unifying `*` as wildcard-only). "
-                                 "Rewrite `-> *` as `-> self`."))
+              ;; Retired form: `-> *` target. Migration hint.
+              (at? tokens p :glyph "*")
+              (fail! tokens p
+                     (str "transition target `*` is retired 2026-08-26 "
+                          "(target-`*` meant self-reference, not "
+                          "wildcard — unifying `*` as wildcard-only). "
+                          "Rewrite `-> *` as `-> self`."))
 
-                     (at? tokens p :ident)     [(t-value (peek-tok tokens p)) (inc p)]
-                     :else (fail! tokens p "expected target phase or `self` after `->`"))
+              (at? tokens p :ident)     [(t-value (peek-tok tokens p)) (inc p)]
+              :else (fail! tokens p "expected target phase or `self` after `->`"))))
         [body p]   (parse-transition-body tokens p)
         ;; 2026-09-20 — phase-swallow validation. `<: *` requires:
         ;;   - source is a specific phase (not `*` / `self` / implicit)

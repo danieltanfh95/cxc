@@ -1017,6 +1017,10 @@
   (testing "cycle-317-alias-desmuggle.cxc — hickey-cycle-317 (2026-12-07): `alias <name> :- <expr>` in a transition body names the result of an effect so the subsequent `:> emit(k: name)` references a binding rather than nesting the effect inside the emit payload. Pairs with `init -> end` to express the one-shot producer shape (compute, emit, die) in a single transition without a self-send roundtrip and without a retained field. Also verifies that alias bindings survive the cycle-314 D8 phase-chain fuse (construction + terminal transition fold into a single `-> end` body) without tripping the end-wildcard then-updates check (aliases are not field updates)."
     (expect-output "cycle-317-alias-desmuggle" "got-42\n")))
 
+(deftest end-to-end-cycle-318-implicit-self-arm
+  (testing "cycle-318-implicit-self-arm.cxc — hickey-cycle-318 (2026-12-07): receive-arm elision of `-> self`. `source <: msg` with no `->` stays in the source phase. Counter runs `running <: tick |: n < 3` (implicit self, loops) and `running <: tick -> end |: n >= 3` (explicit terminal) in the same atom. `parse-transition` now checks whether `->` appears after the receive before consuming newlines so that two-line headers (`source <: msg\\n    -> target`) still parse while a bare receive followed by an indented body opens the implicit-self body. Same rule applies to grouped `|: guard -> target` arms. Matches cycle-310/311 direction (drop redundant markers when context fixes meaning)."
+    (expect-output "cycle-318-implicit-self-arm" "tick-0\ntick-1\ntick-2\ndone\ncounter-ended\n")))
+
 (deftest end-to-end-cycle-315-stream-combinator-first
   (testing "stream-combinator-first.cxc — hickey-cycle-315: `.first()` at arm-head registers a transducer on the subscription that fires the dispatch once then returns NO to retire itself. Counter emits `:> finished` on terminal transition; main's `.first()` arm fires exactly once, prints `first-arrived`, and transitions to end. Verifies the _CxcXf transducer plumbing (xf map, deferred-removal fanout, subscribe-with-xf) end-to-end."
     (expect-output "stream-combinator-first" "0\n1\n2\ndone\nfirst-arrived\n")))
