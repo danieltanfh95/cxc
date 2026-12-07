@@ -3135,11 +3135,11 @@
     (when-let [inner (infer-type-from-expr-shape (first (:items expr)))]
       {:node :type-of :outer "List" :inner inner})
 
-    (= :lit-int    (:node expr)) {:node :type-ref :name "Int"}
-    (= :lit-float  (:node expr)) {:node :type-ref :name "Float"}
+    (= :lit-int    (:node expr)) {:node :type-nonnil :inner {:node :type-ref :name "Int"}}
+    (= :lit-float  (:node expr)) {:node :type-nonnil :inner {:node :type-ref :name "Float"}}
     (= :lit-string (:node expr)) {:node :type-ref :name "String"}
-    (= :lit-char   (:node expr)) {:node :type-ref :name "Char"}
-    (= :lit-bool   (:node expr)) {:node :type-ref :name "Bool"}
+    (= :lit-char   (:node expr)) {:node :type-nonnil :inner {:node :type-ref :name "Char"}}
+    (= :lit-bool   (:node expr)) {:node :type-nonnil :inner {:node :type-ref :name "Bool"}}
 
     :else nil))
 
