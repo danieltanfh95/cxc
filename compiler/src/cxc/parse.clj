@@ -3102,6 +3102,73 @@
        (at? tokens (inc pos) :punct ":")
        (not (at? tokens (+ pos 2) :newline))))
 
+(defn- looks-like-init-stage-shorthand?
+  "cycle-319 (2026-12-07) — typeless top-level init staging:
+     `name => <expr>`
+   Dispatched at atom-body position only. Disjoint from looks-like-
+   field-decl? (which requires `:` after the name). The RHS type is
+   inferred from the expression shape (ctor call, list literal, scalar
+   literal); empty-collection expressions still require the typed form
+   `name : Type => <expr>`."
+  [tokens pos]
+  (and (at? tokens pos :ident)
+       (at? tokens (inc pos) :glyph "=>")))
+
+(defn- infer-type-from-expr-shape
+  "Shape-level type inference for cycle-319 typeless `name => expr`. Covers
+   the forms whose type is readable without env lookup: TitleCase ctor
+   calls, non-empty list literals, scalar literals. Returns a parse-time
+   type node (same shape parse-type produces) or nil on no-match."
+  [expr]
+  (cond
+    (and (= :call (:node expr))
+         (= :ident (get-in expr [:callee :node]))
+         (let [nm (get-in expr [:callee :name])]
+           (and (string? nm)
+                (pos? (count nm))
+                (Character/isUpperCase ^char (.charAt ^String nm 0)))))
+    {:node :type-nonnil
+     :inner {:node :type-ref :name (get-in expr [:callee :name])}}
+
+    (and (= :list (:node expr))
+         (seq (:items expr)))
+    (when-let [inner (infer-type-from-expr-shape (first (:items expr)))]
+      {:node :type-of :outer "List" :inner inner})
+
+    (= :lit-int    (:node expr)) {:node :type-ref :name "Int"}
+    (= :lit-float  (:node expr)) {:node :type-ref :name "Float"}
+    (= :lit-string (:node expr)) {:node :type-ref :name "String"}
+    (= :lit-char   (:node expr)) {:node :type-ref :name "Char"}
+    (= :lit-bool   (:node expr)) {:node :type-ref :name "Bool"}
+
+    :else nil))
+
+(defn- parse-init-stage-shorthand
+  "cycle-319 — parse `name => <expr>` into a `:field` node with
+   `:init-staged true`, inferred `:type`, and `:init-expr <expr>`.
+   Downstream (fold-top-level-init-stages) lifts it into `-> init`
+   exactly like the typed form."
+  [tokens pos]
+  (let [[fname p] (expect tokens pos :ident)
+        [_ p]     (expect tokens p :glyph "=>")
+        [expr p]  (parse-expr tokens p)
+        ty        (infer-type-from-expr-shape expr)]
+    (when (nil? ty)
+      (fail! tokens pos
+             (str "cycle-319: typeless `" fname " => <expr>` requires an"
+                  " expression whose type is readable from its shape"
+                  " (atom/record ctor call, non-empty list literal,"
+                  " scalar literal). The RHS here doesn't match any of"
+                  " those. Use the typed form `" fname " : <Type> =>"
+                  " <expr>` instead.")))
+    [{:node :field
+      :name fname
+      :type ty
+      :default nil
+      :init-staged true
+      :init-expr expr}
+     p]))
+
 ;; ---------------------------------------------------------------------------
 ;; F8 L3a — `computed:` behavioral section (MVP). Read-only derived fields.
 ;;
@@ -4371,6 +4438,13 @@
                ;; F67 L5 — top-level field declaration.
                (looks-like-field-decl? tokens p)
                (parse-field tokens p)
+
+               ;; cycle-319 (2026-12-07) — typeless top-level init staging.
+               ;; `name => <expr>` (no `:` type annotation) when the RHS
+               ;; has an inferable shape. Checked before transition so a
+               ;; bare `name =>` doesn't resolve as a transition source.
+               (looks-like-init-stage-shorthand? tokens p)
+               (parse-init-stage-shorthand tokens p)
 
                (looks-like-transition? tokens p)
                (parse-transition tokens p)

@@ -1026,6 +1026,11 @@
     (expect-output "cycle-318-implicit-init-stage"
                    "hi-0\ntick-0\ntick-1\ntick-2\ndone\ncounter-ended\n")))
 
+(deftest end-to-end-cycle-319-typeless-init-stage
+  (testing "cycle-319-typeless-init-stage.cxc — hickey-cycle-319 (2026-12-07): typeless top-level `name => <expr>` when the RHS has an inferable shape. `parse-def-atom` dispatches `looks-like-init-stage-shorthand?` (ident followed by `=>`) before the transition check; `parse-init-stage-shorthand` reads the RHS via `parse-expr` and runs `infer-type-from-expr-shape` — TitleCase ctor calls become `:type-nonnil` wrapping a `:type-ref`, non-empty list literals become `List of <inferred elem>`, scalar literals map to Int/Float/String/Char/Bool. The resulting `:field` node carries `:init-staged true` and threads through `fold-top-level-init-stages` identically to cycle-318's typed form. Empty collections (e.g. `[]`) still require the typed `name : Type => <expr>` form since there's no inferable shape. Counter uses `n => 0` and `m => \"hi\"` with no type annotations; main uses `c => Counter()`."
+    (expect-output "cycle-319-typeless-init-stage"
+                   "hi-0\ntick-0\ntick-1\ntick-2\ndone\ncounter-ended\n")))
+
 (deftest end-to-end-cycle-315-stream-combinator-first
   (testing "stream-combinator-first.cxc — hickey-cycle-315: `.first()` at arm-head registers a transducer on the subscription that fires the dispatch once then returns NO to retire itself. Counter emits `:> finished` on terminal transition; main's `.first()` arm fires exactly once, prints `first-arrived`, and transitions to end. Verifies the _CxcXf transducer plumbing (xf map, deferred-removal fanout, subscribe-with-xf) end-to-end."
     (expect-output "stream-combinator-first" "0\n1\n2\ndone\nfirst-arrived\n")))

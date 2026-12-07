@@ -1,0 +1,28 @@
+def Counter:
+    use console: Console
+    n => 0
+    m => "hi"
+
+    init -> running
+        console.write(m + "-" + n.to_string())
+        self :> tick
+
+    running <: tick
+        |: n < 3
+        n => n + 1
+        console.write("tick-" + n.to_string())
+        self :> tick
+
+    running <: tick -> end
+        |: n >= 3
+        console.write("done")
+        :> died
+
+def main:
+    use console: Console
+    c => Counter()
+
+    init -> waiting
+
+    waiting <: c.died -> end
+        console.write("counter-ended")
