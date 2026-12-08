@@ -62,6 +62,6 @@ def main:
     use ticker: Ticker
     p => Pendulum(window: window, ticker: ticker)
 
-    -> running
+    init -> running
         alias _prep :- window.prep()
         alias _win  :- window.open(720, 480, "pendulum")
