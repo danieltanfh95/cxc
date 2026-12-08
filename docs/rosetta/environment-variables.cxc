@@ -1,0 +1,10 @@
+# https://rosettacode.org/wiki/Environment_variables
+
+def main:
+    use env: EnvVars
+    use console: Console
+
+    init -> end
+        console.write("HOME=" + env.get_or("HOME", "(unset)"))
+        console.write("PATH=" + env.get_or("PATH", "(unset)"))
+        console.write("SHELL=" + env.get_or("SHELL", "(unset)"))

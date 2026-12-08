@@ -119,6 +119,35 @@ Wiki-markup drafts landed 2026-11-21 under [wiki/](wiki/) — four
 guide. All four use `lang="text"` (MediaWiki SyntaxHighlight has no
 `cxc` lexer) and the standard `{{header|Cxc}}` template.
 
+## Practical-task wave (2026-12-08)
+
+Four I/O-flavoured tasks landed as `.cxc` + `.wiki` drafts alongside
+the algorithm set. They exercise cxc's capability model (one `use <cap>`
+per side effect) and the one-shot `init -> end` shape, all under ten
+lines each:
+
+- `http.cxc` — https://rosettacode.org/wiki/HTTP — `http.get` +
+  `alias r :- ...` + `console.write(r.body)`. Six lines.
+- `environment-variables.cxc` — https://rosettacode.org/wiki/Environment_variables
+  — `EnvVars.get_or` for `HOME`/`PATH`/`SHELL`.
+- `execute-system-command.cxc` — https://rosettacode.org/wiki/Execute_a_system_command
+  — `Subprocess.run_full` with explicit `env: EnvSpec.inherit`.
+- `animate-pendulum.cxc` — https://rosettacode.org/wiki/Animate_a_pendulum
+  — `Clock.every(rate_ms: 80)` + 16-step precomputed sinusoid lookup
+  + `console.write_raw("\r\x1b[K" + ...)` for animate-in-place. Six
+  full swings, then `:> died` fans up to `main` for a clean `-> end`.
+
+### Deferred
+
+- **Read a file line by line** — `String.split("\n")` currently returns
+  a `\n`-joined `String` per `compiler/src/cxc/lower.clj` (interim
+  encoding, flagged in-file "until the real List return lands"); without
+  a `List of String` from split, `.for_each(line => ...)` has no
+  consumer and lambda-lowering raises NYI-001. File I/O is already
+  covered by the uploaded `file-io.cxc` entry (whole-file via
+  `Pipe(src: ReadFile, dst: WriteFile)`); `read-file-line-by-line`
+  re-opens when split lands its List form.
+
 ## Non-goals
 
 - No performance tables. Rosetta is about expressiveness, not speed.

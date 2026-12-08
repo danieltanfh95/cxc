@@ -4,12 +4,23 @@ Four wiki-markup snippets ready to paste into existing rosettacode.org
 task pages. Each snippet is a single `==={{header|Cxc}}===` section
 that goes alphabetically among the other languages on each task.
 
+### First wave (algorithmic)
+
 | Task | Draft | Target page |
 |------|-------|-------------|
 | Hello world/Text | [hello-world.wiki](hello-world.wiki) | https://rosettacode.org/wiki/Hello_world/Text |
 | FizzBuzz | [fizzbuzz.wiki](fizzbuzz.wiki) | https://rosettacode.org/wiki/FizzBuzz |
 | Fibonacci sequence | [fibonacci.wiki](fibonacci.wiki) | https://rosettacode.org/wiki/Fibonacci_sequence |
 | Conway's Game of Life | [game-of-life.wiki](game-of-life.wiki) | https://rosettacode.org/wiki/Conway%27s_Game_of_Life |
+
+### Practical wave (I/O and capabilities)
+
+| Task | Draft | Target page |
+|------|-------|-------------|
+| HTTP | [http.wiki](http.wiki) | https://rosettacode.org/wiki/HTTP |
+| Environment variables | [environment-variables.wiki](environment-variables.wiki) | https://rosettacode.org/wiki/Environment_variables |
+| Execute a system command | [execute-system-command.wiki](execute-system-command.wiki) | https://rosettacode.org/wiki/Execute_a_system_command |
+| Animate a pendulum | [animate-pendulum.wiki](animate-pendulum.wiki) | https://rosettacode.org/wiki/Animate_a_pendulum |
 
 ## Submission order
 

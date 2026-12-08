@@ -1,0 +1,10 @@
+# https://rosettacode.org/wiki/Execute_a_system_command
+
+def main:
+    use shell: Subprocess
+    use console: Console
+
+    init -> end
+        alias r :- shell.run_full("ls -la /", env: EnvSpec.inherit)
+        console.write(r.stdout)
+        console.write("exit: " + r.exit_code.to_string())

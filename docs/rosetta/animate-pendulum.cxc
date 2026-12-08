@@ -1,0 +1,34 @@
+# https://rosettacode.org/wiki/Animate_a_pendulum
+#
+# Pendulum swing driven by Clock.every. The sinusoid is a precomputed
+# 16-step lookup table (column offsets about the pivot column) — cxc
+# has no trig in the prelude, so the sine is precomputed. Each frame
+# rewrites the same terminal line with \r + CSI K so the bob appears
+# to swing in place.
+
+def Pendulum:
+    use console: Console
+    clock => Clock()
+    swing => [0, 4, 7, 9, 10, 9, 7, 4, 0, -4, -7, -9, -10, -9, -7, -4]
+    tick => 0
+
+    init -> running
+
+    running <: clock.every(rate_ms: 80)(t: Instant) -> end
+        |: self.tick >= 96
+        console.write("")
+        :> died
+
+    running <: clock.every(rate_ms: 80)(t: Instant) -> running
+        |: self.tick < 96
+        tick => self.tick + 1
+        let off: Int! = self.swing.at(self.tick % 16) ?? 0
+        let col: Int! = 10 + off
+        console.write_raw("\r\x1b[K" + " ".repeat(col) + "o")
+
+def main:
+    p => Pendulum()
+
+    init -> running
+
+    running <: p.died -> end

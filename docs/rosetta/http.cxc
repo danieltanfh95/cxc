@@ -1,0 +1,9 @@
+# https://rosettacode.org/wiki/HTTP
+
+def main:
+    use http: Http
+    use console: Console
+
+    init -> end
+        alias r :- http.get("http://example.com", "{}")
+        console.write(r.body)
