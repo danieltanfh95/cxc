@@ -132,10 +132,17 @@ lines each:
   — `EnvVars.get_or` for `HOME`/`PATH`/`SHELL`.
 - `execute-system-command.cxc` — https://rosettacode.org/wiki/Execute_a_system_command
   — `Subprocess.run_full` with explicit `env: EnvSpec.inherit`.
-- `animate-pendulum.cxc` — https://rosettacode.org/wiki/Animate_a_pendulum
-  — `Clock.every(rate_ms: 80)` + 16-step precomputed sinusoid lookup
-  + `console.write_raw("\r\x1b[K" + ...)` for animate-in-place. Six
-  full swings, then `:> died` fans up to `main` for a clean `-> end`.
+- `animate-pendulum/` — https://rosettacode.org/wiki/Animate_a_pendulum
+  — `from appkit import Window, Ticker` + `use window: Window` +
+  `use ticker: Ticker`. Physics is small-angle SHM integrated per
+  AppKit `ticker.tick(dt_ms)` (semi-implicit Euler on θ/ω). Sin and
+  cos are a 2-term Taylor polynomial in integer-scaled milliradians
+  — no lookup table, no hardcoded swing, no trig FFI. Multi-file
+  module: `main.cxc` holds the pendulum body; `appkit/window.cxc`
+  and `appkit/libappkit.m` are the AppKit capability plugin; the
+  plugin's `runtime_shape: RuntimeShape.main_runloop` routes the
+  compiled `main()` tail to `[NSApp run]` so the window stays open.
+  Build via local `build.sh`.
 
 ### Deferred
 

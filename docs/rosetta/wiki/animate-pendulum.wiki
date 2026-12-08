@@ -1,34 +1,53 @@
 =={{header|Cxc}}==
 
-Pendulum swing driven by <code>Clock.every</code>. The sinusoid is a precomputed 16-step lookup table (column offsets about the pivot column) — cxc has no trig in the prelude at this stage, so the sine is precomputed. Each frame rewrites the same terminal line with <code>\r</code> + CSI K so the bob appears to swing in place.
+Pendulum under small-angle SHM, integrated each AppKit tick. Angle and angular velocity are state, not a lookup table — the swing falls out of integrating <code>omega' = -k·theta</code> and <code>theta' = omega</code> every frame. Rendering uses a 2-term Taylor expansion of sin and cos (<code>sin θ ≈ θ - θ³/6</code>, <code>cos θ ≈ 1 - θ²/2</code>) in integer-scaled units (θ·1000 ∈ [-1000, 1000] ≈ ±1 rad) so bob coordinates stay Int32-clean for the AppKit draw calls.
+
+The AppKit surface is a capability plugin — <code>from appkit import Window, Ticker</code> — that hides the Cocoa FFI behind the <code>Window</code> cap (methods <code>clear / line / round_rect / text / present</code>) and the <code>Ticker</code> event source (fires <code>tick(dt_ms)</code> at the window's refresh cadence). The plugin's <code>runtime_shape: RuntimeShape.main_runloop</code> routes <code>main()</code>'s tail from <code>dispatch_main()</code> to <code>[NSApp run]</code> so the window stays open until the user closes it. The plugin module lives alongside this file at <code>appkit/window.cxc</code> + <code>appkit/libappkit.m</code> in the repo.
 
 <syntaxhighlight lang="elixir">
 # https://rosettacode.org/wiki/Animate_a_pendulum
 
+from appkit import Window, Ticker
+
 def Pendulum:
-    use console: Console
-    clock => Clock()
-    swing => [0, 4, 7, 9, 10, 9, 7, 4, 0, -4, -7, -9, -10, -9, -7, -4]
-    tick => 0
+    use window: Window
+    use ticker: Ticker
+
+    theta_s => 900
+    omega_s => 0
 
     init -> running
 
-    running <: clock.every(rate_ms: 80)(t: Instant) -> end
-        |: self.tick >= 96
-        console.write("")
-        :> died
+    running <: ticker.tick(dt_ms: Int32!) -> running
+        alias new_omega :- self.omega_s - self.theta_s / 60
+        alias new_theta :- self.theta_s + new_omega
+        omega_s => new_omega
+        theta_s => new_theta
 
-    running <: clock.every(rate_ms: 80)(t: Instant) -> running
-        |: self.tick < 96
-        tick => self.tick + 1
-        let off: Int! = self.swing.at(self.tick % 16) ?? 0
-        let col: Int! = 10 + off
-        console.write_raw("\r\x1b[K" + " ".repeat(col) + "o")
+        alias theta_sq_s :- (new_theta * new_theta) / 1000
+        alias theta_cu_s :- (theta_sq_s * new_theta) / 1000
+        alias sin_s      :- new_theta - theta_cu_s / 6
+        alias cos_s      :- 1000 - theta_sq_s / 2
+
+        alias pivot_x :- 360
+        alias pivot_y :- 60
+        alias rod_len :- 240
+        alias bob_x   :- pivot_x + (rod_len * sin_s) / 1000
+        alias bob_y   :- pivot_y + (rod_len * cos_s) / 1000
+
+        alias _clr :- window.clear(16, 20, 32)
+        alias _rod :- window.line(pivot_x, pivot_y, bob_x, bob_y, 3, 180, 190, 220)
+        alias _bob :- window.round_rect(bob_x - 14, bob_y - 14, 28, 28, 14, 230, 190, 100)
+        alias _piv :- window.round_rect(pivot_x - 4, pivot_y - 4, 8, 8, 4, 140, 150, 180)
+        alias _tt  :- window.text(24, 24, "pendulum", 16, 200, 210, 230)
+        alias _pres :- window.present()
 
 def main:
-    p => Pendulum()
+    use window: Window
+    use ticker: Ticker
+    p => Pendulum(window: window, ticker: ticker)
 
-    init -> running
-
-    running <: p.died -> end
+    -> running
+        alias _prep :- window.prep()
+        alias _win  :- window.open(720, 480, "pendulum")
 </syntaxhighlight>

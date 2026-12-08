@@ -1,0 +1,67 @@
+# https://rosettacode.org/wiki/Animate_a_pendulum
+#
+# Pendulum under small-angle SHM, integrated each AppKit tick.
+# Angle and angular velocity are state, not a lookup table — the swing
+# falls out of integrating `omega' = -k·theta` and `theta' = omega`
+# every frame. Rendering uses a 2-term Taylor approximation of sin and
+# cos (`sin θ ≈ θ - θ³/6`, `cos θ ≈ 1 - θ²/2`) in integer-scaled
+# units (θ·1000 ∈ [-1000, 1000] ≈ ±1 rad) so bob coordinates stay
+# Int32-clean for the AppKit draw calls.
+#
+# Build (run from this dir):  ./build.sh
+# Run:                        /tmp/pendulum-out/pendulum
+
+from appkit import Window, Ticker
+
+def Pendulum:
+    use window: Window
+    use ticker: Ticker
+
+    # State integrated per tick. theta_s is the angle in milliradians,
+    # omega_s is the angular velocity in milliradians per tick. k_num =
+    # 1 and k_den = 60 give an SHM period of about 2π·√60 ≈ 49 ticks,
+    # a pleasant visible swing at 20ms per tick.
+    theta_s => 900
+    omega_s => 0
+
+    init -> running
+
+    running <: ticker.tick(dt_ms: Int32!) -> running
+        # Semi-implicit Euler: update omega first (snapshot still reads
+        # the pre-tick theta), then theta picks up the staged omega via
+        # the explicit expression — not self.omega_s.
+        alias new_omega :- self.omega_s - self.theta_s / 60
+        alias new_theta :- self.theta_s + new_omega
+        omega_s => new_omega
+        theta_s => new_theta
+
+        # Taylor sin/cos in milliradians, scaled back to a 150-pixel rod.
+        # cube_s = θ_s³ scaled down by 10⁶ keeps intermediate Int range.
+        alias theta_sq_s :- (new_theta * new_theta) / 1000
+        alias theta_cu_s :- (theta_sq_s * new_theta) / 1000
+        alias sin_s      :- new_theta - theta_cu_s / 6
+        alias cos_s      :- 1000 - theta_sq_s / 2
+
+        # Pivot at (360, 60); rod length 240 pixels. bob_x and bob_y
+        # convert back from milli-units to pixels.
+        alias pivot_x :- 360
+        alias pivot_y :- 60
+        alias rod_len :- 240
+        alias bob_x   :- pivot_x + (rod_len * sin_s) / 1000
+        alias bob_y   :- pivot_y + (rod_len * cos_s) / 1000
+
+        alias _clr :- window.clear(16, 20, 32)
+        alias _rod :- window.line(pivot_x, pivot_y, bob_x, bob_y, 3, 180, 190, 220)
+        alias _bob :- window.round_rect(bob_x - 14, bob_y - 14, 28, 28, 14, 230, 190, 100)
+        alias _piv :- window.round_rect(pivot_x - 4, pivot_y - 4, 8, 8, 4, 140, 150, 180)
+        alias _tt  :- window.text(24, 24, "pendulum", 16, 200, 210, 230)
+        alias _pres :- window.present()
+
+def main:
+    use window: Window
+    use ticker: Ticker
+    p => Pendulum(window: window, ticker: ticker)
+
+    -> running
+        alias _prep :- window.prep()
+        alias _win  :- window.open(720, 480, "pendulum")
