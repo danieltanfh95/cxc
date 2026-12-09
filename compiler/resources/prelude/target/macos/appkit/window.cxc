@@ -1,14 +1,14 @@
-# appkit/window.cxc — the AppKit plugin module.
+# appkit — macOS GUI capability shipped with the prelude.
 #
-# Exposes a `Window` capability atom whose methods wrap the underlying
-# libappkit.dylib FFI symbols. Consumers `from appkit import Window`,
-# `use window: Window`, and call `window.rect(...)` — the plugin
-# manifest is invisible to them. The manifest's
-# `runtime_shape: RuntimeShape.main_runloop` field flows through the
-# multi-file compile to change `main()`'s tail from `dispatch_main()`
-# to `[NSApp run]` even though the consumer never mentions it.
+# Consumers `from appkit import Window, Keyboard, Mouse, Ticker`,
+# `use window: Window`, and call `window.rect(...)`. The compiler
+# includes libappkit.m and links -framework Cocoa automatically
+# when any atom from this module survives tree-shaking.
 #
-# Path-derived module name is `appkit` (dir under src-dir root).
+# The plugin manifest's runtime_shape: RuntimeShape.main_runloop
+# flows through the build to switch main()'s tail from
+# dispatch_main() to [NSApp run], so the window stays open until
+# the user closes it.
 
 def plugin:
     name          : String!       :- "appkit"
@@ -23,14 +23,17 @@ def plugin:
         symbol "ak_clear"       -> (Int32, Int32, Int32) -> Int32
         symbol "ak_gradient"    -> (Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> Int32
         symbol "ak_rect"        -> (Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> Int32
+        symbol "ak_rect_a"      -> (Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> Int32
         symbol "ak_round_rect"  -> (Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> Int32
         symbol "ak_line"        -> (Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> Int32
         symbol "ak_text"        -> (Int32, Int32, CString, Int32, Int32, Int32, Int32) -> Int32
         symbol "ak_text_bold"   -> (Int32, Int32, CString, Int32, Int32, Int32, Int32) -> Int32
         symbol "ak_image"       -> (Int32, Int32, Int32, Int32, CString) -> Int32
+        symbol "ak_bitmap_text" -> (Int32, Int32, CString, CString, CString, CString) -> Int32
         symbol "ak_present"     -> () -> Int32
         symbol "ak_set_tick_interval" -> (Int32) -> Int32
         symbol "ak_sleep"             -> (Int32) -> Int32
+        symbol "ak_quit"              -> () -> Int32
 
         callback "ak_subscribe_key"        -> Keyboard._on_key
         callback "ak_subscribe_mouse_down" -> Mouse._on_mouse_down
@@ -48,6 +51,8 @@ def Window:
              r2: Int32!, g2: Int32!, b2: Int32!)                           :- plugin.get("ak_gradient")(x, y, w, h, r1, g1, b1, r2, g2, b2)
     rect(x: Int32!, y: Int32!, w: Int32!, h: Int32!,
          r: Int32!, g: Int32!, b: Int32!)                                  :- plugin.get("ak_rect")(x, y, w, h, r, g, b)
+    rect_a(x: Int32!, y: Int32!, w: Int32!, h: Int32!,
+           r: Int32!, g: Int32!, b: Int32!, a: Int32!)                     :- plugin.get("ak_rect_a")(x, y, w, h, r, g, b, a)
     round_rect(x: Int32!, y: Int32!, w: Int32!, h: Int32!, radius: Int32!,
                r: Int32!, g: Int32!, b: Int32!)                            :- plugin.get("ak_round_rect")(x, y, w, h, radius, r, g, b)
     line(x1: Int32!, y1: Int32!, x2: Int32!, y2: Int32!, thickness: Int32!,
@@ -57,22 +62,30 @@ def Window:
     text_bold(x: Int32!, y: Int32!, s: String!, size: Int32!,
               r: Int32!, g: Int32!, b: Int32!)                             :- plugin.get("ak_text_bold")(x, y, s, size, r, g, b)
     image(x: Int32!, y: Int32!, w: Int32!, h: Int32!, path: String!)       :- plugin.get("ak_image")(x, y, w, h, path)
+    bitmap_text(x: Int32!, y: Int32!, s: String!, font: String!,
+                color: String!, dir: String!)                              :- plugin.get("ak_bitmap_text")(x, y, s, font, color, dir)
     present()                                                              :- plugin.get("ak_present")()
-    # BOARD-6 (2026-11-13) — synchronous paint + sleep. Blocks
-    # the caller for `ms` while first forcing a redraw of every
-    # open window. For cxc code that drives a sim inside main()
-    # and wants mid-run frames visible. Interactive apps use
-    # ak_tick instead (non-blocking, NSTimer-driven).
+    # Synchronous paint + sleep. Blocks the caller for `ms` while
+    # first forcing a redraw. For cxc code that drives a sim inside
+    # main() and wants mid-run frames visible. Interactive apps use
+    # Ticker instead (non-blocking, NSTimer-driven).
     sleep(ms: Int32!)                                                      :- plugin.get("ak_sleep")(ms)
+    # Terminate [NSApp run]. The main() tail returns and the process
+    # exits via the shell's end phase.
+    quit()                                                                 :- plugin.get("ak_quit")()
 
 # Keyboard, Mouse, Ticker — event-source capability atoms.
 #
 # Each receives one message type from a compiler-emitted C shim bound
-# via `callback "ak_subscribe_*" -> Atom._on_*` in the plugin manifest
-# above. On the atom's init, the mechanism auto-installs a static
-# singleton pointer and the ak_subscribe_* call that wires the shim.
-# The arm body re-emits as a cxc stream so game atoms subscribe via
+# via `callback "ak_subscribe_*" -> Atom._on_*` in the plugin manifest.
+# On the atom's init, the mechanism auto-installs a static singleton
+# pointer and the ak_subscribe_* call that wires the shim. The arm
+# body re-emits as a cxc stream so game atoms subscribe via
 # `running <: kb.key(code: Int32!, text: CString!) -> running`.
+#
+# AkView.isFlipped returns YES in libappkit.m, so (x, y) arrives with
+# origin at the top-left of the view (y grows downward). Hit-test math
+# in consumers must match.
 
 def Keyboard:
     -> running

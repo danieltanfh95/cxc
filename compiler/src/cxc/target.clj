@@ -37,7 +37,10 @@
     :sdk                   nil
     :triple                nil
     :min-os-version        nil
-    :frameworks            ["Foundation"]
+    ;; Cocoa + QuartzCore are linked unconditionally on macOS. Adding
+    ;; them costs nothing at runtime (lazy-loaded) and keeps the clang
+    ;; invocation decoupled from whether a program imports `appkit`.
+    :frameworks            ["Foundation" "Cocoa" "QuartzCore"]
     :bundle-kind           :bare
     :codesign              :none
     :platform-dtname       "MacOSX"

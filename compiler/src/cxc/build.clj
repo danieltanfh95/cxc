@@ -1326,6 +1326,38 @@
                                               (.endsWith (.getName ^java.io.File %) ".m")
                                               (not (under-out-dir? %))
                                               (not (under-cache? %))))))
+        ;; Shipped per-target prelude extensions (e.g. appkit on macOS).
+        ;; We pre-scan user cxc files for `from <module> import` of a
+        ;; known shipped module, and when one matches, add the shipped
+        ;; target dir as an extra-root. The multi-file compile then
+        ;; discovers the shipped <module>/*.cxc + co-located libappkit.m
+        ;; through the same path as any other dep, deriving module
+        ;; keyword from the subdir name. Non-GUI programs incur no
+        ;; shipped-dep scan cost (dir not added).
+        src-cxc-pre     (collect-cxc dir)
+        import-pattern  #"(?m)^\s*from\s+([a-z_][a-z0-9_]*)\s+import\b"
+        src-imports     (into #{}
+                              (comp (mapcat (fn [^java.io.File f]
+                                              (re-seq import-pattern (slurp f))))
+                                    (map second))
+                              src-cxc-pre)
+        target-kw       (:target opts prelude/default-target)
+        shipped-ext-dir (fn [mod-name]
+                          (when (and (= target-kw :macos)
+                                     (contains? src-imports mod-name))
+                            (some-> (io/resource
+                                      (str "prelude/target/macos/" mod-name))
+                                    io/file)))
+        shipped-roots   (into [] (keep shipped-ext-dir) ["appkit"])
+        ;; Each shipped extension root sits at the module-dir level
+        ;; (e.g. .../macos/appkit/), so pass the PARENT as the extra
+        ;; root — derive-module-name is relative to the extra root, and
+        ;; we want files under appkit/ to derive module `:appkit`.
+        shipped-extra-roots (into []
+                                  (distinct)
+                                  (map #(.getParentFile ^java.io.File %)
+                                       shipped-roots))
+        extra-roots     (vec (concat extra-roots shipped-extra-roots))
         files-with-roots (->> (into [{:root dir :files (collect-cxc dir)}]
                                     (map (fn [r] {:root r :files (collect-cxc r)}))
                                     extra-roots)
